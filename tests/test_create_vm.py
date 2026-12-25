@@ -97,6 +97,26 @@ class TestCreateForm(unittest.TestCase):
         guest = self.run_job({"scsi0": "tank:disk,size=32G"}, {"disk_size": 8})
         guest.resize.put.assert_not_called()
 
+    def test_container_gets_credentials_and_options(self):
+        self.submit(
+            type="lxc",
+            ostemplate="local:vztmpl/debian.tar.zst",
+            password="secret123",
+            ssh_public_keys=" ssh-ed25519 AAAA ",
+            unprivileged="1",
+            start="1",
+        )
+        params = self.proxmox.nodes.return_value.lxc.create.call_args.kwargs
+        self.assertEqual(params["password"], "secret123")
+        self.assertEqual(params["ssh-public-keys"], "ssh-ed25519 AAAA")
+        self.assertEqual((params["unprivileged"], params["start"]), (1, 1))
+
+    def test_unchecked_options_are_off(self):
+        self.submit(type="lxc", ostemplate="local:vztmpl/debian.tar.zst")
+        params = self.proxmox.nodes.return_value.lxc.create.call_args.kwargs
+        self.assertEqual((params["unprivileged"], params["start"]), (0, 0))
+        self.assertNotIn("password", params)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -6,6 +6,8 @@ export function createVmForm() {
     node: '',
     storages: [],
     selectedStorage: '',
+    password: '',
+    sshKeys: '',
     cores: '2',
     memory: '2048',
     sockets: '1',
