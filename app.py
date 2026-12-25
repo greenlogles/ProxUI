@@ -6862,6 +6862,171 @@ def api_firewall_choices():
     )
 
 
+HA_STATES = {"started", "stopped", "disabled", "ignored"}
+# PVE calendar events: digits, weekday names, ranges, lists and steps.
+REPLICATION_SCHEDULE = re.compile(r"[A-Za-z0-9*/,.:\- ]{1,128}")
+
+
+def _guest_kind(proxmox, node, vmid):
+    """Return (api_type, ha_type, running) for a VM or container."""
+    for api_type, ha_type in (("qemu", "vm"), ("lxc", "ct")):
+        try:
+            guest = getattr(proxmox.nodes(node), api_type)(vmid)
+            status = guest.status.current.get()
+            return api_type, ha_type, status.get("status") == "running"
+        except Exception as e:
+            error = e
+    raise error
+
+
+@app.route("/api/vm/<node>/<vmid>/ha", methods=["GET", "PUT", "DELETE"])
+def api_vm_ha(node, vmid):
+    """HA membership and replication jobs of one guest."""
+    proxmox = get_proxmox_connection(node, auto_renew=True)
+    if not proxmox:
+        return jsonify({"error": "Node not found"}), 404
+    if not vmid.isdigit():
+        return jsonify({"error": "Invalid VM ID"}), 400
+
+    try:
+        _, ha_type, running = _guest_kind(proxmox, node, vmid)
+    except Exception as e:
+        return _proxmox_error_response(e)
+    sid = f"{ha_type}:{vmid}"
+
+    if request.method == "GET":
+        warnings = []
+        resource, current, jobs = None, None, []
+        try:
+            resource = next(
+                (r for r in proxmox.cluster.ha.resources.get() if r["sid"] == sid),
+                None,
+            )
+            current = next(
+                (
+                    s.get("state")
+                    for s in proxmox.cluster.ha.status.current.get()
+                    if s.get("sid") == sid
+                ),
+                None,
+            )
+        except Exception as e:
+            warnings.append(f"Cannot read HA: {e}")
+        try:
+            for job in proxmox.cluster.replication.get():
+                if str(job.get("guest")) != vmid:
+                    continue
+                try:
+                    status = proxmox.nodes(node).replication(job["id"]).status.get()
+                except Exception:
+                    status = {}
+                jobs.append(
+                    {
+                        "id": job["id"],
+                        "target": job.get("target"),
+                        "schedule": job.get("schedule", "*/15"),
+                        "disabled": bool(job.get("disable")),
+                        "last_sync": status.get("last_sync"),
+                        "error": status.get("error"),
+                    }
+                )
+        except Exception as e:
+            warnings.append(f"Cannot read replication: {e}")
+        return jsonify(
+            {
+                "resource": resource,
+                "current": current,
+                "running": running,
+                "jobs": sorted(jobs, key=lambda j: j["id"]),
+                "targets": sorted(
+                    {n["name"] for n in cluster_nodes if n["name"] != node}
+                ),
+                "warnings": warnings,
+            }
+        )
+
+    try:
+        if request.method == "DELETE":
+            proxmox.cluster.ha.resources(sid).delete()
+            return jsonify({"success": True, "message": "Removed from HA."})
+
+        data = request.get_json(silent=True) or {}
+        state = data.get("state")
+        if state not in HA_STATES:
+            return jsonify({"error": "Invalid HA state"}), 400
+        params = {"state": state}
+        for key in ("max_restart", "max_relocate"):
+            value = str(data.get(key, "")).strip()
+            if value:
+                if not value.isdigit():
+                    return jsonify({"error": f"{key} must be a number"}), 400
+                params[key] = int(value)
+        if any(r["sid"] == sid for r in proxmox.cluster.ha.resources.get()):
+            proxmox.cluster.ha.resources(sid).put(**params)
+            return jsonify({"success": True, "message": "HA settings updated."})
+        proxmox.cluster.ha.resources.post(sid=sid, **params)
+        return jsonify({"success": True, "message": "Added to HA."})
+    except Exception as e:
+        return _proxmox_error_response(e)
+
+
+@app.route("/api/vm/<node>/<vmid>/replication", methods=["POST"])
+def api_vm_replication_add(node, vmid):
+    """Create a replication job for a guest."""
+    proxmox = get_proxmox_connection(node, auto_renew=True)
+    if not proxmox:
+        return jsonify({"error": "Node not found"}), 404
+    if not vmid.isdigit():
+        return jsonify({"error": "Invalid VM ID"}), 400
+
+    data = request.get_json(silent=True) or {}
+    target = data.get("target")
+    schedule = str(data.get("schedule") or "*/15").strip()
+    if target == node or target not in {n["name"] for n in cluster_nodes}:
+        return jsonify({"error": "Choose another node as the target"}), 400
+    if not REPLICATION_SCHEDULE.fullmatch(schedule):
+        return jsonify({"error": "Invalid schedule"}), 400
+    try:
+        used = {j["id"] for j in proxmox.cluster.replication.get()}
+        job_id = next(f"{vmid}-{i}" for i in range(256) if f"{vmid}-{i}" not in used)
+        proxmox.cluster.replication.post(
+            id=job_id, target=target, type="local", schedule=schedule
+        )
+    except Exception as e:
+        return _proxmox_error_response(e)
+    return jsonify({"success": True, "message": f"Replication job {job_id} created."})
+
+
+@app.route("/api/vm/<node>/<vmid>/replication/<job_id>", methods=["PUT", "DELETE"])
+@app.route(
+    "/api/vm/<node>/<vmid>/replication/<job_id>/run",
+    methods=["POST"],
+    defaults={"run": True},
+)
+def api_vm_replication_job(node, vmid, job_id, run=False):
+    """Run, enable, disable or remove one of a guest's replication jobs."""
+    proxmox = get_proxmox_connection(node, auto_renew=True)
+    if not proxmox:
+        return jsonify({"error": "Node not found"}), 404
+    if not re.fullmatch(rf"{re.escape(vmid)}-\d+", job_id):
+        return jsonify({"error": "That job does not belong to this guest"}), 400
+
+    try:
+        if run:
+            proxmox.nodes(node).replication(job_id).schedule_now.post()
+            message = "Replication scheduled."
+        elif request.method == "DELETE":
+            proxmox.cluster.replication(job_id).delete()
+            message = "Replication job marked for removal."
+        else:
+            disable = bool((request.get_json(silent=True) or {}).get("disable"))
+            proxmox.cluster.replication(job_id).put(disable=int(disable))
+            message = f"Replication job {'disabled' if disable else 'enabled'}."
+    except Exception as e:
+        return _proxmox_error_response(e)
+    return jsonify({"success": True, "message": message})
+
+
 @app.route("/api/vm/<node>/<vmid>/resize-disk", methods=["PUT"])
 def api_vm_resize_disk(node, vmid):
     """Resize VM/Container disk"""

@@ -1,0 +1,79 @@
+<!-- High availability and replication -->
+<div class="card-x mt-3" x-data="haCard('{{ node }}', '{{ vmid }}')" x-cloak>
+    <div class="cx-head d-flex justify-content-between align-items-center">
+        <span class="cx-title"><i class="bi bi-shield-check" style="color:var(--accent)"></i> High Availability &amp; Replication</span>
+        <button type="button" class="btn-x" :disabled="loading" @click="load()" x-text="loaded ? 'Refresh' : 'Show'"></button>
+    </div>
+    <div class="cx-body" x-show="loaded || error || loading">
+        <div x-show="loading && !loaded">Loading…</div>
+        <div x-show="error" class="callout danger py-2"><span x-text="error"></span></div>
+        <template x-if="loaded">
+            <div>
+                <template x-for="w in warnings" :key="w"><div class="text-muted-2 small mb-2" x-text="w"></div></template>
+
+                <strong>High availability</strong>
+                <div class="small mb-2" x-show="resource">
+                    Requested: <span class="mono" x-text="resource?.state"></span>
+                    <span x-show="current"> · Now: <span class="mono" x-text="current"></span></span>
+                </div>
+                <div class="small text-faint mb-2" x-show="!resource">Not managed by HA.</div>
+                <div class="d-flex flex-wrap gap-2 align-items-end">
+                    <label class="small">State
+                        <select class="inp" x-model="ha.state">
+                            <option value="started">started</option>
+                            <option value="stopped">stopped</option>
+                            <option value="disabled">disabled</option>
+                            <option value="ignored">ignored</option>
+                        </select>
+                    </label>
+                    <label class="small">Max restart <input class="inp" style="width:90px" type="number" min="0" x-model="ha.max_restart"></label>
+                    <label class="small">Max relocate <input class="inp" style="width:90px" type="number" min="0" x-model="ha.max_relocate"></label>
+                    <button type="button" class="btn-x primary" :disabled="busy" @click="saveHa()" x-text="resource ? 'Update' : 'Add to HA'"></button>
+                    <button type="button" class="btn-x" x-show="resource" :disabled="busy" @click="removeHa()">Remove from HA</button>
+                </div>
+                <div class="text-muted-2 small mt-1">HA starts or stops the guest to match the requested state. Placement rules are managed in Proxmox.</div>
+
+                <hr>
+                <strong>Replication</strong>
+                <div class="small text-faint mb-2" x-show="!jobs.length">No replication jobs.</div>
+                <div class="tbl-scroll" x-show="jobs.length">
+                    <table class="tbl mb-2">
+                        <thead><tr><th>Job</th><th>Target</th><th>Schedule</th><th>Last sync</th><th>State</th><th class="num">Actions</th></tr></thead>
+                        <tbody>
+                            <template x-for="j in jobs" :key="j.id">
+                                <tr>
+                                    <td class="mono" x-text="j.id"></td>
+                                    <td x-text="j.target"></td>
+                                    <td class="mono" x-text="j.schedule"></td>
+                                    <td x-text="when(j.last_sync)"></td>
+                                    <td>
+                                        <span x-text="j.disabled ? 'Disabled' : (j.error ? 'Failed' : 'Enabled')"></span>
+                                        <div class="text-danger small" x-show="j.error" x-text="j.error"></div>
+                                    </td>
+                                    <td class="num">
+                                        <div class="act-row">
+                                            <button type="button" class="act-btn" title="Replicate now" :disabled="busy || j.disabled" @click="runJob(j)"><i class="bi bi-play"></i></button>
+                                            <button type="button" class="act-btn" :title="j.disabled ? 'Enable' : 'Disable'" :disabled="busy" @click="toggleJob(j)"><i class="bi" :class="j.disabled ? 'bi-toggle-off' : 'bi-toggle-on'"></i></button>
+                                            <button type="button" class="act-btn" title="Remove job" :disabled="busy" @click="removeJob(j)"><i class="bi bi-trash"></i></button>
+                                        </div>
+                                    </td>
+                                </tr>
+                            </template>
+                        </tbody>
+                    </table>
+                </div>
+                <div class="d-flex flex-wrap gap-2 align-items-end" x-show="targets.length">
+                    <label class="small">Target node
+                        <select class="inp" x-model="job.target">
+                            <option value="">Choose a node</option>
+                            <template x-for="t in targets" :key="t"><option :value="t" x-text="t"></option></template>
+                        </select>
+                    </label>
+                    <label class="small">Schedule <input class="inp" style="width:120px" x-model="job.schedule"></label>
+                    <button type="button" class="btn-x" :disabled="busy || !job.target" @click="addJob()">Add job</button>
+                </div>
+                <div class="text-muted-2 small mt-1">Replication needs ZFS storage with the same name on both nodes.</div>
+            </div>
+        </template>
+    </div>
+</div>
