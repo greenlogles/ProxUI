@@ -2944,9 +2944,10 @@ def vm_clone(node, vmid):
         return redirect(url_for("vms"))
 
     try:
-        # Get VM info and config
-        vm_info = proxmox.nodes(node).qemu(vmid).status.current.get()
-        config = proxmox.nodes(node).qemu(vmid).config.get()
+        vm_type = _guest_type(proxmox, node, vmid)
+        guest = _guest_endpoint(proxmox, node, vmid, vm_type)
+        vm_info = guest.status.current.get()
+        config = guest.config.get()
 
         # Get available nodes for cloning
         available_nodes = sorted(
@@ -2955,6 +2956,7 @@ def vm_clone(node, vmid):
 
         return render_template(
             "vm_clone.html",
+            vm_type=vm_type,
             node=node,
             vmid=vmid,
             vm=vm_info,
@@ -7369,19 +7371,22 @@ def api_vm_clone(node, vmid):
         description = data.get("description", "")
         agent_enabled = bool(data.get("agent", False))
 
+        vm_type = _guest_type(proxmox, node, vmid)
+        full = clone_type == "full"
+
         # Prepare clone parameters
         clone_params = {
             "newid": int(clone_vmid),
-            "name": clone_name,
-            "full": 1 if clone_type == "full" else 0,
+            "name" if vm_type == "qemu" else "hostname": clone_name,
+            "full": 1 if full else 0,
         }
 
         # Add target node if different from source
         if target_node != node:
             clone_params["target"] = target_node
 
-        # Add target storage if specified
-        if target_storage:
+        # A linked clone always stays on the template's storage.
+        if target_storage and full:
             clone_params["storage"] = target_storage
 
         # Add description if provided
@@ -7389,7 +7394,8 @@ def api_vm_clone(node, vmid):
             clone_params["description"] = description
 
         # Execute clone operation (returns the task UPID, filed on the source node)
-        result = proxmox.nodes(node).qemu(vmid).clone.post(**clone_params)
+        guest = _guest_endpoint(proxmox, node, vmid, vm_type)
+        result = guest.clone.post(**clone_params)
 
         # Update next-id if incremental VMID is enabled
         update_cluster_next_id(proxmox, clone_vmid)
@@ -7399,7 +7405,7 @@ def api_vm_clone(node, vmid):
         # clone's lock releases.
         job_id = job_queue.create_job(
             job_type="clone",
-            description=f"Clone VM {vmid} → {clone_vmid} ({clone_name})",
+            description=f"Clone {vmid} → {clone_vmid} ({clone_name})",
             params={
                 "source_node": node,
                 "target_node": target_node,
@@ -7410,13 +7416,14 @@ def api_vm_clone(node, vmid):
         threading.Thread(
             target=run_clone_job,
             args=(job_id, node, target_node, clone_vmid, result, agent_enabled),
+            kwargs={"vm_type": vm_type},
             daemon=True,
         ).start()
 
         return jsonify(
             {
                 "success": True,
-                "message": f"VM {vmid} cloned successfully as {clone_vmid}",
+                "message": f"Clone of {vmid} as {clone_vmid} started",
                 "new_vmid": clone_vmid,
                 "target_node": target_node,
                 "task": result,
@@ -8568,7 +8575,13 @@ def wait_for_vm_unlock(proxmox, node, vmid, job_id, timeout=120, poll_interval=2
 
 
 def run_clone_job(
-    job_id, source_node, target_node, target_vmid, task_upid, agent_enabled
+    job_id,
+    source_node,
+    target_node,
+    target_vmid,
+    task_upid,
+    agent_enabled,
+    vm_type="qemu",
 ):
     """Background job tracking a VM clone: wait for the disk clone task (which
     Proxmox files under the source node), then apply post-clone configuration
@@ -8594,6 +8607,13 @@ def run_clone_job(
 
         job_queue.add_step(job_id, "Disk clone finished")
         job_queue.update_job(job_id, progress=80)
+
+        # Containers have no guest agent to configure.
+        if vm_type == "lxc":
+            job_queue.set_completed(
+                job_id, result={"vmid": target_vmid, "node": target_node}
+            )
+            return
 
         # Configuring phase: apply the guest-agent toggle on the target,
         # preserving any extra agent options the clone inherited.
