@@ -5,6 +5,7 @@ import unittest
 from unittest.mock import MagicMock, patch
 
 from app import app as flask_app
+from app import run_clone_job
 
 
 class TestCreateForm(unittest.TestCase):
@@ -46,6 +47,55 @@ class TestCreateForm(unittest.TestCase):
         self.submit(type="lxc", ostemplate="local:vztmpl/debian.tar.zst")
         params = self.proxmox.nodes.return_value.lxc.create.call_args.kwargs
         self.assertEqual(params["ostemplate"], "local:vztmpl/debian.tar.zst")
+
+    def clone(self, **fields):
+        self.proxmox.nodes.return_value.qemu.return_value.clone.post.return_value = "U"
+        with patch("app.threading.Thread") as thread:
+            self.submit(
+                type="qemu", creation_method="template", template="9000", **fields
+            )
+        post = self.proxmox.nodes.return_value.qemu.return_value.clone.post
+        return post.call_args.kwargs, thread.call_args.kwargs["args"][-1]
+
+    def test_clone_keeps_template_values_when_blank(self):
+        params, overrides = self.clone(storage="", disk_size="")
+        self.assertEqual(params, {"newid": "100", "name": "guest", "full": 1})
+        self.assertEqual(overrides, {})
+
+    def test_clone_passes_overrides(self):
+        params, overrides = self.clone(cores="4", memory="4096", bridge="vmbr1")
+        self.assertEqual(params["storage"], "local-lvm")
+        self.assertEqual(
+            overrides,
+            {"cores": 4, "memory": 4096, "disk_size": 8, "bridge": "vmbr1"},
+        )
+
+    def run_job(self, config, overrides):
+        guest = self.proxmox.nodes.return_value.qemu.return_value
+        guest.config.get.return_value = config
+        guest.status.current.get.return_value = {}
+        with patch("app.wait_for_task", return_value={"success": True}):
+            run_clone_job("job", "node1", "node1", "100", "U", False, overrides)
+        return guest
+
+    def test_job_applies_overrides_and_grows_boot_disk(self):
+        config = {
+            "net0": "virtio=AA:BB:CC:DD:EE:FF,bridge=vmbr0,tag=5",
+            "boot": "order=scsi0;ide2",
+            "scsi0": "local-lvm:vm-100-disk-0,size=2252M",
+            "ide2": "local-lvm:vm-100-cloudinit,media=cdrom",
+        }
+        guest = self.run_job(config, {"cores": 4, "bridge": "vmbr1", "disk_size": 8})
+        guest.config.put.assert_called_once_with(
+            agent="0",
+            cores=4,
+            net0="virtio=AA:BB:CC:DD:EE:FF,bridge=vmbr1,tag=5",
+        )
+        guest.resize.put.assert_called_once_with(disk="scsi0", size="8G")
+
+    def test_job_never_shrinks_a_disk(self):
+        guest = self.run_job({"scsi0": "tank:disk,size=32G"}, {"disk_size": 8})
+        guest.resize.put.assert_not_called()
 
 
 if __name__ == "__main__":

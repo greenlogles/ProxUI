@@ -6,6 +6,10 @@ export function createVmForm() {
     node: '',
     storages: [],
     selectedStorage: '',
+    cores: '2',
+    memory: '2048',
+    sockets: '1',
+    diskSize: '20',
     bridges: [],
     selectedBridge: '',
     isos: [],
@@ -25,7 +29,19 @@ export function createVmForm() {
       this.onTypeChange();
     },
 
+    // Cloning a VM template: empty fields mean "keep the template's value".
+    get isClone() { return this.vmType === 'qemu' && this.creationMethod === 'template'; },
+
+    resetHardware() {
+      const clone = this.isClone;
+      this.cores = clone ? '' : '2';
+      this.memory = clone ? '' : '2048';
+      this.sockets = clone ? '' : '1';
+      this.diskSize = clone ? '' : '20';
+    },
+
     onTypeChange() {
+      this.resetHardware();
       if (this.node) {
         this.loadStorages();
         this.loadTemplates();
@@ -43,6 +59,11 @@ export function createVmForm() {
     },
 
     onMethodChange() {
+      this.resetHardware();
+      if (this.node) {
+        this.loadStorages();
+        this.loadBridges();
+      }
       if (this.creationMethod === 'template' && this.node) this.loadTemplates();
     },
 
@@ -56,7 +77,9 @@ export function createVmForm() {
           available_gb: s.available_gb ?? 0,
         }));
         const usable = this.storages.filter(s => s.available_gb >= 10);
-        this.selectedStorage = (usable.length ? usable[0] : this.storages[0])?.value ?? '';
+        this.selectedStorage = this.isClone
+          ? ''
+          : (usable.length ? usable[0] : this.storages[0])?.value ?? '';
       } catch { this.storages = []; }
     },
 
@@ -65,7 +88,7 @@ export function createVmForm() {
         const data = await window.ProxUtils.apiJson(`/api/node/${this.node}/networks`);
         if (data.error || !Array.isArray(data)) { this.bridges = []; return; }
         this.bridges = data.map(n => ({ value: n.iface, label: n.iface }));
-        this.selectedBridge = this.bridges[0]?.value ?? '';
+        this.selectedBridge = this.isClone ? '' : this.bridges[0]?.value ?? '';
       } catch { this.bridges = []; }
     },
 

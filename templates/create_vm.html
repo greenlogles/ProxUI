@@ -81,7 +81,8 @@
                             <div class="field">
                                 <label for="cores">CPU Cores</label>
                                 <input type="number" class="inp" id="cores" name="cores"
-                                       min="1" max="128" value="2" required>
+                                       min="1" max="128" x-model="cores" :required="!isClone"
+                                       :placeholder="isClone ? 'Keep template' : ''">
                             </div>
                         </div>
 
@@ -89,7 +90,8 @@
                             <div class="field">
                                 <label for="memory">Memory (MB)</label>
                                 <input type="number" class="inp" id="memory" name="memory"
-                                       min="512" max="524288" value="2048" step="512" required>
+                                       min="512" max="524288" x-model="memory" step="512" :required="!isClone"
+                                       :placeholder="isClone ? 'Keep template' : ''">
                             </div>
                         </div>
 
@@ -97,7 +99,8 @@
                             <div class="field">
                                 <label for="sockets">CPU Sockets</label>
                                 <input type="number" class="inp" id="sockets" name="sockets"
-                                       min="1" max="4" value="1" :required="vmType === 'qemu'">
+                                       min="1" max="4" x-model="sockets" :required="vmType === 'qemu' && !isClone"
+                                       :placeholder="isClone ? 'Keep template' : ''">
                             </div>
                         </div>
                     </div>
@@ -105,9 +108,9 @@
                     <!-- Storage -->
                     <div class="field">
                         <label for="storage">Storage</label>
-                        <select class="inp" id="storage" name="storage" required
+                        <select class="inp" id="storage" name="storage" :required="!isClone"
                                 x-model="selectedStorage">
-                            <option value="">Select storage...</option>
+                            <option value="" x-text="isClone ? 'Same as template' : 'Select storage...'"></option>
                             <template x-for="s in storages" :key="s.value">
                                 <option :value="s.value" x-text="s.label"></option>
                             </template>
@@ -117,14 +120,16 @@
                     <div class="field">
                         <label for="disk_size">Disk Size (GB)</label>
                         <input type="number" class="inp" id="disk_size" name="disk_size"
-                               min="1" max="2048" value="20" required>
+                               min="1" max="2048" x-model="diskSize" :required="!isClone"
+                               :placeholder="isClone ? 'Keep template' : ''">
+                        <div class="hint" x-show="isClone">Disks can only grow; a smaller size is ignored.</div>
                     </div>
 
                     <!-- Network -->
                     <div class="field">
                         <label for="bridge">Network Bridge</label>
                         <select class="inp" id="bridge" name="bridge" x-model="selectedBridge">
-                            <option value="">Select network bridge...</option>
+                            <option value="" x-text="isClone ? 'Keep template' : 'Select network bridge...'"></option>
                             <template x-for="b in bridges" :key="b.value">
                                 <option :value="b.value" x-text="b.label"></option>
                             </template>
@@ -132,7 +137,7 @@
                     </div>
 
                     <!-- VM-specific: ISO -->
-                    <div class="field" x-show="vmType === 'qemu'">
+                    <div class="field" x-show="vmType === 'qemu' && !isClone">
                         <label for="iso">ISO Image (Optional)</label>
                         <select class="inp" id="iso" name="iso" x-model="selectedIso">
                             <option value="">No ISO (blank VM)</option>

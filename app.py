@@ -3123,19 +3123,43 @@ def create_vm():
                     flash("Template must be selected", "error")
                     return redirect(url_for("create_vm"))
 
+                # Blank form fields keep the template's value.
+                overrides = {
+                    key: int(request.form[key])
+                    for key in ("cores", "sockets", "memory", "disk_size")
+                    if request.form.get(key)
+                }
+                if request.form.get("bridge"):
+                    overrides["bridge"] = request.form["bridge"]
+
                 # Clone the VM
+                clone_params = {"newid": vmid, "name": name, "full": 1}
+                if storage:
+                    clone_params["storage"] = storage
                 upid = (
-                    proxmox.nodes(node)
-                    .qemu(template_vmid)
-                    .clone.post(newid=vmid, name=name, full=1)  # Full clone
+                    proxmox.nodes(node).qemu(template_vmid).clone.post(**clone_params)
                 )
                 # Update next-id if incremental VMID is enabled
                 update_cluster_next_id(proxmox, vmid)
-                # Apply the guest-agent toggle after the clone finishes (default
-                # off — clones inherit the template's agent setting).
+
                 agent_enabled = request.form.get("agent") in ("1", "on", "true", "yes")
-                spawn_agent_after_clone(node, node, vmid, upid, agent_enabled)
-                flash(f"VM {name} cloned from template successfully", "success")
+                job_id = job_queue.create_job(
+                    job_type="clone",
+                    description=f"Clone VM {template_vmid} → {vmid} ({name})",
+                    params={
+                        "source_node": node,
+                        "target_node": node,
+                        "target_vmid": vmid,
+                        "agent": agent_enabled,
+                    },
+                )
+                threading.Thread(
+                    target=run_clone_job,
+                    args=(job_id, node, node, vmid, upid, agent_enabled, overrides),
+                    daemon=True,
+                ).start()
+                flash(f"Cloning {name}; progress is shown under Tasks", "success")
+                return redirect(url_for("vms"))
 
             elif vm_type == "qemu":
                 # Create VM from scratch
@@ -8543,8 +8567,54 @@ def wait_for_vm_unlock(proxmox, node, vmid, job_id, timeout=120, poll_interval=2
     }
 
 
+def _boot_disk_key(config):
+    """Key of the disk a guest boots from, or None."""
+    disks = [
+        key
+        for key, value in config.items()
+        if re.match(r"^(scsi|virtio|sata|ide)\d+$", key)
+        and "media=cdrom" not in str(value)
+        and "cloudinit" not in str(value)
+    ]
+    boot = str(config.get("boot", ""))
+    order = boot[len("order=") :].split(";") if boot.startswith("order=") else []
+    for key in order + [config.get("bootdisk")]:
+        if key in disks:
+            return key
+    return min(disks, default=None)
+
+
+def _disk_size_gb(value):
+    """Size in GiB from a disk config string such as 'tank:vm-1-disk-0,size=2252M'."""
+    match = re.search(r"(?:^|,)size=(\d+(?:\.\d+)?)([KMGT]?)", str(value))
+    if not match:
+        return None
+    divisor = {"": 1024**3, "K": 1024**2, "M": 1024, "G": 1, "T": 1 / 1024}
+    return float(match.group(1)) / divisor[match.group(2)]
+
+
+def _clone_override_params(config, overrides):
+    """Config changes that apply the Create form's overrides to a clone."""
+    params = {k: overrides[k] for k in ("cores", "sockets", "memory") if k in overrides}
+    bridge = overrides.get("bridge")
+    if bridge:
+        net0 = config.get("net0")
+        if net0:
+            # Keep the model, MAC and options; only move the NIC.
+            params["net0"] = re.sub(r"bridge=[^,]+", f"bridge={bridge}", net0)
+        else:
+            params["net0"] = f"virtio,bridge={bridge}"
+    return params
+
+
 def run_clone_job(
-    job_id, source_node, target_node, target_vmid, task_upid, agent_enabled
+    job_id,
+    source_node,
+    target_node,
+    target_vmid,
+    task_upid,
+    agent_enabled,
+    overrides=None,
 ):
     """Background job tracking a VM clone: wait for the disk clone task (which
     Proxmox files under the source node), then apply post-clone configuration
@@ -8571,18 +8641,42 @@ def run_clone_job(
         job_queue.add_step(job_id, "Disk clone finished")
         job_queue.update_job(job_id, progress=80)
 
-        # Configuring phase: apply the guest-agent toggle on the target,
-        # preserving any extra agent options the clone inherited.
-        job_queue.add_step(job_id, "Applying configuration (guest agent)…")
+        # Configuring phase: apply the guest-agent toggle and any overrides on
+        # the target, preserving extra agent options the clone inherited.
+        job_queue.add_step(job_id, "Applying configuration…")
         conn = get_proxmox_connection(target_node, auto_renew=True) or proxmox
+        unlocked = wait_for_vm_unlock(conn, target_node, target_vmid, job_id)
+        if not unlocked["success"]:
+            job_queue.set_failed(job_id, unlocked["error"])
+            return
+        guest = conn.nodes(target_node).qemu(target_vmid)
         try:
-            cfg = conn.nodes(target_node).qemu(target_vmid).config.get()
-            extra = [p for p in str(cfg.get("agent", "")).split(",")[1:] if p.strip()]
+            cfg = guest.config.get()
         except Exception:
-            extra = []
+            # Without the config, overrides would rewrite net0 blindly.
+            if overrides:
+                raise
+            cfg = {}
+        extra = [p for p in str(cfg.get("agent", "")).split(",")[1:] if p.strip()]
         flag = "1" if agent_enabled else "0"
         agent_val = ",".join([flag] + extra) if extra else flag
-        conn.nodes(target_node).qemu(target_vmid).config.put(agent=agent_val)
+        guest.config.put(
+            agent=agent_val, **_clone_override_params(cfg, overrides or {})
+        )
+
+        disk_size = (overrides or {}).get("disk_size")
+        if disk_size:
+            disk = _boot_disk_key(cfg)
+            current = _disk_size_gb(cfg[disk]) if disk else None
+            if not disk:
+                job_queue.add_step(job_id, "No disk found to resize")
+            elif current and disk_size <= current:
+                job_queue.add_step(
+                    job_id, f"Disk {disk} is already {current:g} GB, not resized"
+                )
+            else:
+                job_queue.add_step(job_id, f"Resizing {disk} to {disk_size} GB…")
+                guest.resize.put(disk=disk, size=f"{disk_size}G")
 
         job_queue.set_completed(
             job_id, result={"vmid": target_vmid, "node": target_node}
