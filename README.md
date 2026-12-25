@@ -43,7 +43,7 @@ The Tasks page, the dashboard and the Activity menu in the top bar show two kind
 
 Every entry opens a detail page with the full Proxmox task log, or with the job's steps and the logs of its Proxmox tasks.
 
-ProxUI jobs, and with them the grouping, are kept in memory only. After ProxUI restarts, past jobs are gone and the Proxmox tasks they started appear as ordinary, ungrouped tasks.
+The newest 200 ProxUI jobs are saved to `jobs.json` next to the configuration file and survive restarts. A job that was still running when ProxUI stopped is shown as failed; the Proxmox tasks it had started carry on.
 
 ### Multi-Cluster Management
 - Connect and manage multiple Proxmox clusters or individual servers from a single interface
