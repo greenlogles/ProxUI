@@ -16,6 +16,11 @@
         <button class="btn-x" @click="load()" :disabled="loading">
             <i class="bi bi-arrow-clockwise" :class="loading && 'spin'"></i> Refresh
         </button>
+        <template x-if="item && item.source === 'pve' && isActive(item)">
+            <button class="btn-x danger" @click="stopTask()" :disabled="stopping">
+                <i class="bi bi-stop-circle"></i> Stop task
+            </button>
+        </template>
         <template x-if="item && item.source === 'proxui' && !isActive(item)">
             <button class="btn-x" @click="deleteJob()"><i class="bi bi-trash"></i> Delete</button>
         </template>
@@ -151,6 +156,7 @@
       item: null,
       loading: true,
       error: '',
+      stopping: false,
       openLogs: {},     // child upid -> { lines, loading, error }
       _poller: null,
 
@@ -202,6 +208,20 @@
         if (entry.loading) return 'Loading...';
         if (entry.error) return 'Error: ' + entry.error;
         return entry.lines.join('\n') || 'No output';
+      },
+
+      async stopTask() {
+        if (!confirm('Stop this task? An interrupted migration, clone or restore can leave the guest locked.')) return;
+        this.stopping = true;
+        try {
+          await ProxUtils.apiJson(`/api/activity/${encodeURIComponent(this.itemId)}`, { method: 'DELETE' });
+          ProxUtils.notify('Stop requested', 'success');
+          await this.load();
+        } catch (e) {
+          ProxUtils.notify('Could not stop the task: ' + e.message, 'error');
+        } finally {
+          this.stopping = false;
+        }
       },
 
       async deleteJob() {
