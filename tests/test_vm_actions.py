@@ -48,6 +48,12 @@ class TestVmActions(unittest.TestCase):
         guest.status.reset.post.assert_not_called()
         self.assertEqual(flashes[0][0], "error")
 
+    def test_reboot_vm(self):
+        proxmox, guest = proxmox_with_guest("qemu")
+        self.post(proxmox, "reboot")
+        guest.status.reboot.post.assert_called_once_with()
+        guest.status.reset.post.assert_not_called()
+
     def test_reset_vm(self):
         proxmox, guest = proxmox_with_guest("qemu")
         self.post(proxmox, "reset")
