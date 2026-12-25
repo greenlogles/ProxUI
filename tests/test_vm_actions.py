@@ -59,6 +59,27 @@ class TestVmActions(unittest.TestCase):
         self.post(proxmox, "reset")
         guest.status.reset.post.assert_called_once_with()
 
+    def test_suspend_hibernate_resume(self):
+        proxmox, guest = proxmox_with_guest("qemu")
+        self.post(proxmox, "suspend")
+        self.post(proxmox, "hibernate")
+        self.post(proxmox, "resume")
+        self.assertEqual(
+            [c.kwargs for c in guest.status.suspend.post.call_args_list],
+            [{}, {"todisk": 1}],
+        )
+        guest.status.resume.post.assert_called_once_with()
+
+    def test_paused_vm_is_not_reported_as_running(self):
+        proxmox, guest = proxmox_with_guest("qemu")
+        guest.status.current.get.return_value = {
+            "status": "running",
+            "qmpstatus": "paused",
+        }
+        with patch("app.get_proxmox_connection", return_value=proxmox):
+            response = self.client.get("/api/vm/node1/100/status")
+        self.assertEqual(response.get_json()["status"], "paused")
+
 
 if __name__ == "__main__":
     unittest.main()

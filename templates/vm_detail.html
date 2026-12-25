@@ -52,9 +52,47 @@
             <button type="submit" class="btn-x primary"><i class="bi bi-play-fill"></i> Start</button>
         </form>
 {% endif %}
+{% if vm_type == 'qemu' %}
+        {# A paused VM resumes from RAM; a hibernated one is stopped with a
+           'suspended' lock and resumes by starting it. #}
+        <form method="POST" action="{{ url_for('vm_action', node=node, vmid=vmid, action='resume') }}"
+              class="d-inline {{ '' if status.status == 'paused' else 'd-none' }}"
+              :class="{ 'd-none': !isPaused }">
+            <button type="submit" class="btn-x primary"><i class="bi bi-play-fill"></i> Resume</button>
+        </form>
+        <form method="POST" action="{{ url_for('vm_action', node=node, vmid=vmid, action='start') }}"
+              class="d-inline {{ '' if status.lock == 'suspended' else 'd-none' }}"
+              :class="{ 'd-none': !isHibernated }">
+            <button type="submit" class="btn-x primary"><i class="bi bi-play-fill"></i> Resume</button>
+        </form>
+        <div class="btn-group {{ 'd-none' if (status.status != 'running' or status.lock) else '' }}"
+             :class="{ 'd-none': !isRunning || busy }">
+            <button type="button" class="btn-x dropdown-toggle" data-bs-toggle="dropdown" aria-expanded="false">
+                <i class="bi bi-pause-fill"></i> Suspend
+            </button>
+            <ul class="dropdown-menu">
+                <li>
+                    <form method="POST" action="{{ url_for('vm_action', node=node, vmid=vmid, action='suspend') }}">
+                        <button type="submit" class="dropdown-item">
+                            Pause
+                            <small class="d-block text-muted-2">Stays in RAM, resumes instantly.</small>
+                        </button>
+                    </form>
+                </li>
+                <li>
+                    <form method="POST" action="{{ url_for('vm_action', node=node, vmid=vmid, action='hibernate') }}">
+                        <button type="submit" class="dropdown-item">
+                            Hibernate
+                            <small class="d-block text-muted-2">Saves RAM to disk and stops the VM.</small>
+                        </button>
+                    </form>
+                </li>
+            </ul>
+        </div>
+{% endif %}
         <form method="POST" action="{{ url_for('vm_action', node=node, vmid=vmid, action='shutdown') }}"
-              class="d-inline {{ 'd-none' if (status.status == 'stopped' or status.lock) else '' }}"
-              :class="{ 'd-none': isStopped || busy }">
+              class="d-inline {{ 'd-none' if (status.status != 'running' or status.lock) else '' }}"
+              :class="{ 'd-none': !isRunning || busy }">
             <button type="submit" class="btn-x"><i class="bi bi-power"></i> Shutdown</button>
         </form>
         <form method="POST" action="{{ url_for('vm_action', node=node, vmid=vmid, action='stop') }}"
@@ -65,8 +103,8 @@
             </button>
         </form>
         <form method="POST" action="{{ url_for('vm_action', node=node, vmid=vmid, action='reboot') }}"
-              class="d-inline {{ 'd-none' if (status.status == 'stopped' or status.lock) else '' }}"
-              :class="{ 'd-none': isStopped || busy }">
+              class="d-inline {{ 'd-none' if (status.status != 'running' or status.lock) else '' }}"
+              :class="{ 'd-none': !isRunning || busy }">
             <button type="submit" class="btn-x" onclick="return confirm('Reboot {{ 'container' if vm_type == 'lxc' else 'VM' }}?')">
                 <i class="bi bi-arrow-repeat"></i> Reboot
             </button>
@@ -74,8 +112,8 @@
         {# Containers have no hard reset in the PVE API. #}
         {% if vm_type == 'qemu' %}
         <form method="POST" action="{{ url_for('vm_action', node=node, vmid=vmid, action='reset') }}"
-              class="d-inline {{ 'd-none' if (status.status == 'stopped' or status.lock) else '' }}"
-              :class="{ 'd-none': isStopped || busy }">
+              class="d-inline {{ 'd-none' if (status.status != 'running' or status.lock) else '' }}"
+              :class="{ 'd-none': !isRunning || busy }">
             <button type="submit" class="btn-x" onclick="return confirm('Hard reset VM? Unsaved data in the guest is lost.')">
                 <i class="bi bi-arrow-clockwise"></i> Reset
             </button>
@@ -194,7 +232,7 @@
         <div class="k">Status</div>
         <div class="v">
             <span class="badge d-inline-flex align-items-center gap-1" :class="statusClass" style="font-size:12.5px">
-                <span class="spinner-border spinner-border-sm" style="width:.7rem;height:.7rem;" :class="busy ? '' : 'd-none'"></span>
+                <span class="spinner-border spinner-border-sm" style="width:.7rem;height:.7rem;" :class="busy && !isHibernated ? '' : 'd-none'"></span>
                 <span x-text="statusLabel"></span>
             </span>
         </div>
@@ -1233,7 +1271,10 @@ function vmStatus() {
     get busy() { return !!this.lock; },
     get isRunning() { return this.status === 'running'; },
     get isStopped() { return this.status === 'stopped'; },
+    get isPaused() { return this.status === 'paused' && !this.lock; },
+    get isHibernated() { return this.lock === 'suspended'; },
     get statusLabel() {
+      if (this.status === 'paused' && !this.lock) return 'Paused';
       if (this.busy) return lockLabel(this.lock);
       return this.isRunning ? 'Running' : this.isStopped ? 'Stopped' : (this.status || 'unknown');
     },

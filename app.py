@@ -2778,6 +2778,13 @@ def vms():
     return render_template("vms.html", resources=resources)
 
 
+def _guest_state(status):
+    """'paused' for a suspended-to-RAM VM, which PVE still reports as running."""
+    if status.get("qmpstatus") == "paused":
+        return "paused"
+    return status.get("status", "unknown")
+
+
 @app.route("/vm/<node>/<vmid>")
 def vm_detail(node, vmid):
     """Show detailed VM information"""
@@ -2800,6 +2807,7 @@ def vm_detail(node, vmid):
             status = proxmox.nodes(node).qemu(vmid).status.current.get()
         else:
             status = proxmox.nodes(node).lxc(vmid).status.current.get()
+        status["status"] = _guest_state(status)
 
         # Get available nodes for migration (all cluster nodes except current)
         available_nodes = sorted(
@@ -2996,6 +3004,15 @@ def vm_action(node, vmid, action):
             vm.status.reboot.post()
             label = "VM" if vm_type == "qemu" else "Container"
             flash(f"{label} {vmid} reboot initiated", "success")
+        elif action == "suspend" and vm_type == "qemu":
+            vm.status.suspend.post()
+            flash(f"VM {vmid} paused", "success")
+        elif action == "hibernate" and vm_type == "qemu":
+            vm.status.suspend.post(todisk=1)
+            flash(f"VM {vmid} hibernation started", "success")
+        elif action == "resume" and vm_type == "qemu":
+            vm.status.resume.post()
+            flash(f"VM {vmid} resumed", "success")
         elif action == "migrate":
             target_node = request.form.get("target_node")
             target_storage = request.form.get("target_storage")
@@ -5917,7 +5934,7 @@ def api_vm_status(node, vmid):
 
         return jsonify(
             {
-                "status": status.get("status", "unknown"),
+                "status": _guest_state(status),
                 "uptime": status.get("uptime", 0),
                 "cpu": status.get("cpu", 0),
                 "mem": status.get("mem", 0),
