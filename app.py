@@ -1,5 +1,6 @@
 import base64
 import hashlib
+import hmac
 import io
 import json
 import math
@@ -15,7 +16,7 @@ import time
 import traceback
 import uuid
 from collections import defaultdict
-from datetime import datetime
+from datetime import datetime, timedelta
 from functools import wraps
 from urllib.parse import quote, unquote, urlparse
 
@@ -147,6 +148,8 @@ app.config.update(
     SESSION_COOKIE_SAMESITE=os.environ.get("PROXUI_SESSION_COOKIE_SAMESITE", "Lax"),
     SESSION_COOKIE_SECURE=os.environ.get("PROXUI_SESSION_COOKIE_SECURE", "").lower()
     in ("1", "true", "yes"),
+    # Sliding: each request renews it.
+    PERMANENT_SESSION_LIFETIME=timedelta(days=7),
 )
 
 CSRF_SAFE_METHODS = {"GET", "HEAD", "OPTIONS", "TRACE"}
@@ -170,20 +173,84 @@ def app_auth_challenge():
     )
 
 
+def _login_stamp(username, password):
+    """Ties a session to the current credentials, so changing them logs out."""
+    key = str(app.secret_key).encode()
+    return hmac.new(key, f"{username}:{password}".encode(), "sha256").hexdigest()
+
+
+def _credentials_match(username, password, given_user, given_password):
+    user_ok = secrets.compare_digest((given_user or "").encode(), username.encode())
+    pass_ok = secrets.compare_digest((given_password or "").encode(), password.encode())
+    return user_ok and pass_ok
+
+
+def is_logged_in():
+    username, password = app_auth_credentials()
+    return bool(username) and session.get("auth") == _login_stamp(username, password)
+
+
 @app.before_request
 def require_app_auth():
     username, password = app_auth_credentials()
-    if not username or not password or request.endpoint == "static":
+    if not username or request.endpoint in ("static", "login"):
+        return
+    if is_logged_in():
         return
 
+    # Scripts keep working with HTTP Basic, without a login session.
     auth = request.authorization
-    if not auth:
-        return app_auth_challenge()
+    if auth and _credentials_match(username, password, auth.username, auth.password):
+        return
 
-    username_ok = secrets.compare_digest(auth.username or "", username)
-    password_ok = secrets.compare_digest(auth.password or "", password)
-    if not username_ok or not password_ok:
-        return app_auth_challenge()
+    wants_page = "text/html" in request.headers.get("Accept", "")
+    if not auth and wants_page and request.method == "GET":
+        return redirect(url_for("login", next=request.full_path.rstrip("?")))
+    # Browsers send Sec-Fetch-Mode; challenging their background requests would
+    # pop up the native password box.
+    if "Sec-Fetch-Mode" in request.headers:
+        return jsonify({"error": "Login required"}), 401
+    return app_auth_challenge()
+
+
+def _safe_next(target):
+    """A local path to return to after login, never another site."""
+    if target and target.startswith("/") and not target.startswith("//"):
+        if "\\" not in target and not any(ord(c) < 32 for c in target):
+            return target
+    return "/"
+
+
+@app.route("/login", methods=["GET", "POST"])
+def login():
+    username, password = app_auth_credentials()
+    target = _safe_next(request.values.get("next"))
+    if not username or is_logged_in():
+        return redirect(target)
+
+    error = None
+    if request.method == "POST":
+        if _credentials_match(
+            username,
+            password,
+            request.form.get("username"),
+            request.form.get("password"),
+        ):
+            session.clear()
+            session["auth"] = _login_stamp(username, password)
+            session.permanent = True
+            return redirect(target)
+        time.sleep(1)  # slows down password guessing
+        error = "Wrong username or password"
+    return render_template("login.html", error=error, next=target), (
+        401 if error else 200
+    )
+
+
+@app.route("/logout", methods=["POST"])
+def logout():
+    session.clear()
+    return redirect(url_for("login"))
 
 
 def csrf_protection_enabled():
@@ -2245,6 +2312,8 @@ def inject_cluster_info():
         "demo_mode": DEMO_MODE,
         "demo_message": DEMO_MESSAGE,
         "app_version": APP_VERSION,
+        "auth_enabled": app_auth_credentials()[0] is not None,
+        "logged_in": is_logged_in(),
     }
 
 
@@ -2701,6 +2770,8 @@ def api_cluster_status(cluster_id):
 def check_config():
     # Skip check for connect-related routes and static files
     if request.endpoint in [
+        "login",
+        "logout",
         "connect",
         "api_test_connection",
         "api_delete_cluster",
