@@ -2989,9 +2989,12 @@ def vm_action(node, vmid, action):
         elif action == "shutdown":
             vm.status.shutdown.post()
             flash(f"VM {vmid} shutdown initiated", "success")
-        elif action == "reset":
+        elif action == "reset" and vm_type == "qemu":
             vm.status.reset.post()
             flash(f"VM {vmid} reset successfully", "success")
+        elif action == "reboot" and vm_type == "lxc":
+            vm.status.reboot.post()
+            flash(f"Container {vmid} reboot initiated", "success")
         elif action == "migrate":
             target_node = request.form.get("target_node")
             target_storage = request.form.get("target_storage")
