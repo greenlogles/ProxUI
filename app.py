@@ -1437,37 +1437,41 @@ def get_qemu_guest_network_info(proxmox, node, vmid):
         ).get("result")
         if not isinstance(result, list):
             return None
-        interfaces = []
-        for iface in result:
-            name = iface.get("name", "")
-            if GUEST_IGNORED_IFACE_RE.match(name):
-                continue
-            addresses = []
-            for ip in iface.get("ip-addresses") or []:
-                addr = ip.get("ip-address", "")
-                family = ip.get("ip-address-type", "")
-                if (
-                    not addr
-                    or addr.startswith("127.")
-                    or addr == "::1"
-                    or addr.lower().startswith("fe80:")
-                ):
-                    continue
-                addresses.append(
-                    {"address": addr, "prefix": ip.get("prefix"), "family": family}
-                )
-            if addresses:
-                interfaces.append(
-                    {
-                        "name": name,
-                        "mac": iface.get("hardware-address", ""),
-                        "addresses": addresses,
-                    }
-                )
-        return interfaces
+        return _parse_guest_interfaces(result)
     except Exception as e:
         print(f"Error getting guest agent network info: {e}")
         return None
+
+
+def _parse_guest_interfaces(result):
+    interfaces = []
+    for iface in result:
+        name = iface.get("name", "")
+        if GUEST_IGNORED_IFACE_RE.match(name):
+            continue
+        addresses = []
+        for ip in iface.get("ip-addresses") or []:
+            addr = ip.get("ip-address", "")
+            family = ip.get("ip-address-type", "")
+            if (
+                not addr
+                or addr.startswith("127.")
+                or addr == "::1"
+                or addr.lower().startswith("fe80:")
+            ):
+                continue
+            addresses.append(
+                {"address": addr, "prefix": ip.get("prefix"), "family": family}
+            )
+        if addresses:
+            interfaces.append(
+                {
+                    "name": name,
+                    "mac": iface.get("hardware-address", ""),
+                    "addresses": addresses,
+                }
+            )
+    return interfaces
 
 
 def get_lxc_disk_info(status):
@@ -2759,22 +2763,8 @@ def index():
 
 @app.route("/vms")
 def vms():
-    """List all VMs and containers"""
+    """List all VMs and containers (sorted and filtered in the browser)."""
     resources = get_all_vms_and_containers()
-
-    # Sort by CPU usage by default
-    sort_by = request.args.get("sort", "cpu")
-    reverse = request.args.get("order", "desc") == "desc"
-
-    if sort_by == "cpu":
-        resources.sort(key=lambda x: x.get("cpu", 0), reverse=reverse)
-    elif sort_by == "memory":
-        resources.sort(key=lambda x: x.get("mem", 0), reverse=reverse)
-    elif sort_by == "disk":
-        resources.sort(key=lambda x: x.get("disk", 0), reverse=reverse)
-    elif sort_by == "name":
-        resources.sort(key=lambda x: x.get("name", ""), reverse=reverse)
-
     return render_template("vms.html", resources=resources)
 
 
@@ -4715,6 +4705,31 @@ def api_nodes_status():
     # Sort nodes alphabetically by name
     nodes_status.sort(key=lambda x: x["name"])
     return jsonify(nodes_status)
+
+
+@app.route("/api/vm/<node>/<vmid>/ips")
+def api_vm_ips(node, vmid):
+    """IP addresses of a running guest, for the VM list.
+
+    VMs need the guest agent; without it enabled nothing is asked, because the
+    agent call stalls for several seconds.
+    """
+    proxmox = get_proxmox_connection(node, auto_renew=True)
+    if not proxmox:
+        return jsonify({"error": "Node not found"}), 404
+    try:
+        vm_type = _guest_type(proxmox, node, vmid)
+        if vm_type == "lxc":
+            found = _parse_guest_interfaces(
+                proxmox.nodes(node).lxc(vmid).interfaces.get() or []
+            )
+        elif is_agent_enabled(proxmox.nodes(node).qemu(vmid).config.get()):
+            found = get_qemu_guest_network_info(proxmox, node, vmid) or []
+        else:
+            found = []
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+    return jsonify([a["address"] for i in found for a in i["addresses"]])
 
 
 @app.route("/api/resources")
