@@ -166,7 +166,7 @@
             <div class="empty-hint">No disk information available.</div>
         </template>
         <table class="tbl" x-show="disks.length > 0">
-            <thead><tr><th>Device</th><th>Model</th><th>Serial</th><th>Type</th><th class="num">Size</th><th>Used By</th><th>SMART</th><th class="num">Wearout</th></tr></thead>
+            <thead><tr><th>Device</th><th>Model</th><th>Serial</th><th>Type</th><th class="num">Size</th><th>Used By</th><th>SMART</th><th class="num">Wearout</th><th></th></tr></thead>
             <tbody>
                 <template x-for="d in disks" :key="d.devpath">
                     <tr>
@@ -180,10 +180,31 @@
                             <span class="pill" :class="smartCls(d.health)"><span class="d"></span><span x-text="d.health || 'UNKNOWN'"></span></span>
                         </td>
                         <td class="num mono" x-text="(d.wearout === undefined || d.wearout === null || d.wearout === 'N/A') ? '—' : d.wearout + '%'"></td>
+                        <td class="num"><button class="act-btn" title="SMART details" @click="showSmart(d)"><i class="bi bi-clipboard2-pulse"></i></button></td>
                     </tr>
                 </template>
             </tbody>
         </table>
+    </div>
+    <div class="cx-body" x-show="smart" x-cloak>
+        <div class="d-flex justify-content-between align-items-center mb-2">
+            <strong>SMART: <span class="mono" x-text="smart?.disk"></span></strong>
+            <button type="button" class="btn-close" aria-label="Close" @click="smart = null"></button>
+        </div>
+        <div class="text-danger" x-show="smart?.error" x-text="smart?.error"></div>
+        <div x-show="smart?.loading">Reading…</div>
+        <div x-show="smart?.health" class="mb-2">Health: <span x-text="smart?.health"></span></div>
+        <div class="tbl-scroll" x-show="smart?.attributes?.length">
+            <table class="tbl">
+                <thead><tr><th>ID</th><th>Attribute</th><th class="num">Value</th><th class="num">Worst</th><th class="num">Threshold</th><th>Raw</th></tr></thead>
+                <tbody>
+                    <template x-for="a in smart?.attributes || []" :key="a.id + a.name">
+                        <tr><td class="mono" x-text="a.id"></td><td x-text="a.name"></td><td class="num mono" x-text="a.value"></td><td class="num mono" x-text="a.worst"></td><td class="num mono" x-text="a.threshold"></td><td class="mono" x-text="a.raw"></td></tr>
+                    </template>
+                </tbody>
+            </table>
+        </div>
+        <pre class="mono mb-0" style="font-size:11.5px;max-height:320px;overflow:auto" x-show="smart?.text" x-text="smart?.text"></pre>
     </div>
 </div>
 
@@ -221,6 +242,59 @@
                 </template>
             </tbody>
         </table>
+    </div>
+</div>
+
+<!-- Services -->
+<div class="card-x mb-4" x-data="nodeServices('{{ node }}')">
+    <div class="cx-head d-flex justify-content-between align-items-center">
+        <span class="cx-title"><i class="bi bi-gear" style="color:var(--accent)"></i> Services</span>
+        <button class="icon-btn" style="width:32px;height:32px;font-size:15px" @click="load()" :disabled="loading" title="Refresh">
+            <i class="bi bi-arrow-clockwise" :class="loading && 'spin'"></i>
+        </button>
+    </div>
+    <div class="cx-body flush tbl-scroll" style="max-height:360px;overflow:auto">
+        <div class="text-danger p-3" x-show="error" x-text="error"></div>
+        <table class="tbl" x-show="services.length > 0">
+            <thead><tr><th>Service</th><th>Description</th><th>State</th><th class="num">Actions</th></tr></thead>
+            <tbody>
+                <template x-for="s in services" :key="s.service">
+                    <tr>
+                        <td><span class="nm mono" x-text="s.service"></span></td>
+                        <td class="text-muted-2" x-text="s.desc || ''"></td>
+                        <td><span class="pill" :class="s.state === 'running' ? 'run' : 'stop'"><span class="d"></span><span x-text="s.state"></span></span></td>
+                        <td class="num">
+                            <div class="act-row">
+                                <button class="act-btn" title="Start" x-show="s.state !== 'running'" :disabled="busy" @click="act(s, 'start')"><i class="bi bi-play"></i></button>
+                                <button class="act-btn" title="Restart" x-show="s.state === 'running'" :disabled="busy" @click="act(s, 'restart')"><i class="bi bi-arrow-repeat"></i></button>
+                                <button class="act-btn" title="Stop" x-show="s.state === 'running' && s.stoppable" :disabled="busy" @click="act(s, 'stop')"><i class="bi bi-stop"></i></button>
+                            </div>
+                        </td>
+                    </tr>
+                </template>
+            </tbody>
+        </table>
+    </div>
+</div>
+
+<!-- System log -->
+<div class="card-x mb-4" x-data="nodeJournal('{{ node }}')">
+    <div class="cx-head d-flex justify-content-between align-items-center flex-wrap gap-2">
+        <span class="cx-title"><i class="bi bi-journal-text" style="color:var(--accent)"></i> System Log</span>
+        <form class="d-flex align-items-center gap-2" @submit.prevent="load()">
+            <input class="inp" style="width:170px" placeholder="Service (optional)" aria-label="Service" x-model="service">
+            <select class="inp" style="width:auto" aria-label="Lines" x-model="lines">
+                <option value="100">100 lines</option>
+                <option value="500">500 lines</option>
+                <option value="2000">2000 lines</option>
+            </select>
+            <button class="btn-x" type="submit" :disabled="loading">Load</button>
+        </form>
+    </div>
+    <div class="cx-body">
+        <div class="text-danger" x-show="error" x-text="error"></div>
+        <div class="text-faint" x-show="!loaded && !error">Press Load to read the log.</div>
+        <pre class="mono mb-0" style="font-size:11.5px;max-height:420px;overflow:auto" x-ref="out" x-show="loaded" x-text="text"></pre>
     </div>
 </div>
 
@@ -397,6 +471,14 @@
     return {
       disks: [], loading: true, error: '',
       fmtBytes: ProxUtils.formatBytes,
+      smart: null,
+      async showSmart(d) {
+        this.smart = { disk: d.devpath, loading: true };
+        try {
+          const data = await ProxUtils.apiJson(`/api/node/${node}/disks/smart?disk=${encodeURIComponent(d.devpath)}`);
+          this.smart = { disk: d.devpath, ...data };
+        } catch (e) { this.smart = { disk: d.devpath, error: e.message }; }
+      },
       smartCls(health) { return SMART_CLS[health] || 'maint'; },
       usedByLabel(used) {
         if (!used) return '—';
@@ -425,6 +507,47 @@
         finally { this.loading = false; }
       },
       init() { this.load(); },
+    };
+  }
+
+  function nodeServices(node) {
+    return {
+      services: [], loading: true, busy: false, error: '',
+      async load() {
+        this.loading = true; this.error = '';
+        try { this.services = await ProxUtils.apiJson(`/api/node/${node}/services`); }
+        catch (e) { this.error = e.message; }
+        finally { this.loading = false; }
+      },
+      async act(s, action) {
+        if (action !== 'start' && !confirm(`${action} ${s.service} on ${node}?`)) return;
+        this.busy = true;
+        try {
+          const r = await ProxUtils.apiJson(`/api/node/${node}/services/${s.service}/${action}`, { method: 'POST' });
+          ProxUtils.notify(r.message, 'success');
+          // The action runs as a task, so the new state is not there yet.
+          setTimeout(() => this.load(), 2000);
+        } catch (e) { ProxUtils.notify(e.message, 'error'); }
+        finally { this.busy = false; }
+      },
+      init() { this.load(); },
+    };
+  }
+
+  function nodeJournal(node) {
+    return {
+      lines: '100', service: '', text: '', loading: false, loaded: false, error: '',
+      async load() {
+        this.loading = true; this.error = '';
+        try {
+          const query = new URLSearchParams({ lines: this.lines, service: this.service.trim() });
+          const data = await ProxUtils.apiJson(`/api/node/${node}/journal?${query}`);
+          this.text = data.lines.join('\n') || 'No entries.';
+          this.loaded = true;
+          this.$nextTick(() => { this.$refs.out.scrollTop = this.$refs.out.scrollHeight; });
+        } catch (e) { this.error = e.message; this.loaded = false; }
+        finally { this.loading = false; }
+      },
     };
   }
 
@@ -466,6 +589,8 @@
     window.Alpine.data('nodeDisks', nodeDisks);
     window.Alpine.data('nodeZfs', nodeZfs);
     window.Alpine.data('nodeGuests', nodeGuests);
+    window.Alpine.data('nodeServices', nodeServices);
+    window.Alpine.data('nodeJournal', nodeJournal);
     window.Alpine.data('firewallPanel', firewallPanel);
   }
   if (window.Alpine) register();

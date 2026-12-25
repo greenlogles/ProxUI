@@ -4628,6 +4628,85 @@ def api_node_disks(node):
         return jsonify({"error": str(e)}), 500
 
 
+# Stopping one of these takes away the API that ProxUI would use to start it again.
+UNSTOPPABLE_SERVICES = {"pve-cluster", "pvedaemon", "pveproxy"}
+SERVICE_ACTIONS = {"start", "stop", "restart", "reload"}
+
+
+@app.route("/api/node/<node>/disks/smart")
+def api_node_disk_smart(node):
+    """SMART health and attributes of one disk."""
+    proxmox = get_proxmox_connection(node, auto_renew=True)
+    if not proxmox:
+        return jsonify({"error": "Node not found"}), 404
+
+    disk = request.args.get("disk", "")
+    if not re.fullmatch(r"/dev/[A-Za-z0-9/_-]+", disk):
+        return jsonify({"error": "Invalid disk path"}), 400
+    try:
+        return jsonify(proxmox.nodes(node).disks.smart.get(disk=disk))
+    except Exception as e:
+        return _proxmox_error_response(e)
+
+
+@app.route("/api/node/<node>/services")
+def api_node_services(node):
+    """System services PVE knows about on this node."""
+    proxmox = get_proxmox_connection(node, auto_renew=True)
+    if not proxmox:
+        return jsonify({"error": "Node not found"}), 404
+    try:
+        services = proxmox.nodes(node).services.get()
+    except Exception as e:
+        return _proxmox_error_response(e)
+    services.sort(key=lambda s: s.get("service", ""))
+    for service in services:
+        service["stoppable"] = service.get("service") not in UNSTOPPABLE_SERVICES
+    return jsonify(services)
+
+
+@app.route("/api/node/<node>/services/<service>/<action>", methods=["POST"])
+def api_node_service_action(node, service, action):
+    """Start, stop, restart or reload a node service."""
+    proxmox = get_proxmox_connection(node, auto_renew=True)
+    if not proxmox:
+        return jsonify({"error": "Node not found"}), 404
+
+    if action not in SERVICE_ACTIONS:
+        return jsonify({"error": f"Unknown action '{action}'"}), 400
+    if not re.fullmatch(r"[a-z0-9-]+", service):
+        return jsonify({"error": "Invalid service name"}), 400
+    if action == "stop" and service in UNSTOPPABLE_SERVICES:
+        return jsonify({"error": f"{service} is required by the API"}), 400
+    try:
+        getattr(proxmox.nodes(node).services(service), action).post()
+    except Exception as e:
+        return _proxmox_error_response(e)
+    return jsonify({"success": True, "message": f"{action} of {service} requested."})
+
+
+@app.route("/api/node/<node>/journal")
+def api_node_journal(node):
+    """The newest lines of the node's systemd journal."""
+    proxmox = get_proxmox_connection(node, auto_renew=True)
+    if not proxmox:
+        return jsonify({"error": "Node not found"}), 404
+
+    lines = min(max(request.args.get("lines", 200, type=int), 1), 2000)
+    params = {"lastentries": lines}
+    unit = request.args.get("service", "").strip()
+    if unit:
+        if not re.fullmatch(r"[A-Za-z0-9@_.-]+", unit):
+            return jsonify({"error": "Invalid service name"}), 400
+        params["service"] = unit
+    try:
+        entries = proxmox.nodes(node).journal.get(**params)
+    except Exception as e:
+        return _proxmox_error_response(e)
+    # PVE brackets the lines with journal cursors ("s=...").
+    return jsonify({"lines": [e for e in entries if not str(e).startswith("s=")]})
+
+
 @app.route("/api/node/<node>/zfs")
 def api_node_zfs(node):
     """List ZFS pools for a node, if any (empty list if ZFS is not in use)."""
