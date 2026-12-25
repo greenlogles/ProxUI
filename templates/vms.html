@@ -104,7 +104,7 @@
                                 <a :href="url(vm) + '/console'" class="act-btn pri" title="Console"><i class="bi bi-terminal"></i></a>
                             </template>
                             <template x-if="!vm.template">
-                                <form method="POST" :action="url(vm) + (vm.status === 'stopped' ? '/start' : '/shutdown')" class="d-inline">
+                                <form method="POST" :action="url(vm) + (vm.status === 'stopped' ? '/start' : '/shutdown')" class="d-inline" data-power>
                                     <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
                                     <button type="submit" class="act-btn" :class="vm.status === 'stopped' ? 'go' : 'stopc'"
                                             :title="vm.status === 'stopped' ? 'Start' : 'Shutdown'">

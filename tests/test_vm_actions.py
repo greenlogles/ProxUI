@@ -108,6 +108,27 @@ class TestVmActions(unittest.TestCase):
             response.get_json(), {"running": False, "exitstatus": "start failed"}
         )
 
+    def post_json(self, proxmox, action):
+        with patch("app.get_proxmox_connection", return_value=proxmox):
+            return self.client.post(
+                f"/vm/node1/100/{action}", headers={"Accept": "application/json"}
+            )
+
+    def test_in_page_action_returns_the_task(self):
+        proxmox, guest = proxmox_with_guest("qemu")
+        upid = "UPID:node1:0000AAAA:00BBBBBB:6700CCCC:qmstart:100:root@pam:"
+        guest.status.start.post.return_value = upid
+        body = self.post_json(proxmox, "start").get_json()
+        self.assertEqual(body["message"], "VM 100: start requested")
+        self.assertEqual(body["task"]["upid"], upid)
+
+    def test_in_page_action_returns_errors(self):
+        proxmox, guest = proxmox_with_guest("qemu")
+        guest.status.start.post.side_effect = Exception("no quorum")
+        response = self.post_json(proxmox, "start")
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("no quorum", response.get_json()["error"])
+
 
 if __name__ == "__main__":
     unittest.main()
