@@ -5986,6 +5986,9 @@ def api_vm_config(node, vmid):
             if "onboot" in data:
                 params["onboot"] = int(data["onboot"])
 
+            if "protection" in data:
+                params["protection"] = int(data["protection"])
+
             # Display configuration (QEMU only)
             if "vga" in data and vm_type == "qemu":
                 params["vga"] = data["vga"]
@@ -6006,6 +6009,14 @@ def api_vm_config(node, vmid):
             for key, value in data.items():
                 if re.match(r"^(scsi|virtio|ide|sata)\d+$", key):
                     params[key] = value
+
+            # An empty value clears the setting.
+            for key in ("description", "tags", "startup"):
+                if key in data:
+                    if data[key]:
+                        params[key] = data[key]
+                    else:
+                        delete_params.append(key)
 
             # Add delete parameter for removing interfaces
             if delete_params:

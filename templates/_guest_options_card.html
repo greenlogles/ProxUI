@@ -1,0 +1,103 @@
+<!-- Notes, tags, startup order and protection (VMs and containers) -->
+<div class="row justify-content-center mt-3" x-data="guestOptions('{{ node }}', '{{ vm.vmid }}')">
+    <div class="col-md-8">
+        <div class="card-x">
+            <div class="cx-head"><span class="cx-title"><i class="bi bi-tags"></i> Notes &amp; Options</span></div>
+            <div class="cx-body">
+                <div class="field">
+                    <label for="guestNotes">Notes</label>
+                    <textarea class="inp" id="guestNotes" rows="4" x-model="form.description"></textarea>
+                </div>
+                <div class="field">
+                    <label for="guestTags">Tags</label>
+                    <input type="text" class="inp" id="guestTags" x-model="form.tags" placeholder="web, production">
+                    <div class="hint">Separate with commas or spaces.</div>
+                </div>
+                <div class="row">
+                    <div class="col-md-4"><div class="field">
+                        <label for="startOrder">Start order</label>
+                        <input type="number" min="0" class="inp" id="startOrder" x-model="form.order" placeholder="Any">
+                    </div></div>
+                    <div class="col-md-4"><div class="field">
+                        <label for="startUp">Start delay (s)</label>
+                        <input type="number" min="0" class="inp" id="startUp" x-model="form.up" placeholder="Default">
+                    </div></div>
+                    <div class="col-md-4"><div class="field">
+                        <label for="startDown">Shutdown timeout (s)</label>
+                        <input type="number" min="0" class="inp" id="startDown" x-model="form.down" placeholder="Default">
+                    </div></div>
+                </div>
+                <div class="form-check mb-3">
+                    <input class="form-check-input" type="checkbox" id="guestProtection" x-model="form.protection">
+                    <label class="form-check-label" for="guestProtection">Protection</label>
+                    <div class="hint">Blocks deleting the guest and its disks.</div>
+                </div>
+                <div class="d-flex justify-content-end">
+                    <button type="button" class="btn-x primary" @click="save()" :disabled="!loaded || saving">
+                        <i class="bi bi-check-lg"></i> Save
+                    </button>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+
+<script type="module">
+  function guestOptions(node, vmid) {
+    const url = `/api/vm/${node}/${vmid}/config`;
+    // PVE stores startup as "order=1,up=30,down=60".
+    const startup = (f) => ['order', 'up', 'down']
+      .filter((k) => f[k] !== '' && f[k] !== null)
+      .map((k) => `${k}=${f[k]}`).join(',');
+    const values = (f) => ({
+      description: f.description,
+      tags: f.tags.split(/[\s,;]+/).filter(Boolean).join(';'),
+      startup: startup(f),
+      protection: f.protection ? 1 : 0,
+    });
+    return {
+      form: { description: '', tags: '', order: '', up: '', down: '', protection: false },
+      saved: {}, loaded: false, saving: false,
+      async init() {
+        try {
+          const c = await window.ProxUtils.apiJson(url);
+          const parts = Object.fromEntries(String(c.startup || '').split(',').filter(Boolean)
+            .map((p) => (p.includes('=') ? p.split('=') : ['order', p])));
+          this.form = {
+            description: c.description || '',
+            tags: (c.tags || '').split(';').filter(Boolean).join(', '),
+            order: parts.order ?? '', up: parts.up ?? '', down: parts.down ?? '',
+            protection: Number(c.protection) === 1,
+          };
+          this.saved = values(this.form);
+          this.loaded = true;
+        } catch (e) {
+          window.ProxUtils.notify('Could not load notes and options: ' + e.message, 'error');
+        }
+      },
+      async save() {
+        // Send only what changed: PVE can restrict who may set some tags.
+        const now = values(this.form);
+        const changed = Object.fromEntries(Object.entries(now).filter(([k, v]) => v !== this.saved[k]));
+        if (!Object.keys(changed).length) { window.ProxUtils.notify('Nothing to save', 'info'); return; }
+        this.saving = true;
+        try {
+          const r = await window.ProxUtils.apiJson(url, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(changed),
+          });
+          if (r.error) throw new Error(r.error);
+          this.saved = now;
+          window.ProxUtils.notify('Saved', 'success');
+        } catch (e) {
+          window.ProxUtils.notify('Could not save: ' + e.message, 'error');
+        } finally {
+          this.saving = false;
+        }
+      },
+    };
+  }
+  const register = () => window.Alpine.data('guestOptions', guestOptions);
+  if (window.Alpine) register(); else document.addEventListener('alpine:init', register);
+</script>
