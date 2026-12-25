@@ -12,6 +12,11 @@ export function vmList() {
     sort: params.get('sort') || 'cpu',
     order: params.get('order') || 'desc',
     ips: {},
+    selected: [],
+    migrateTarget: '',
+    backupStorages: null,
+    backupStorage: '',
+    bulkBusy: false,
     _asked: new Set(),
     _queue: [],
     _busy: 0,
@@ -68,6 +73,69 @@ export function vmList() {
     sortBy(column) {
       this.order = this.sort === column && this.order === 'desc' ? 'asc' : 'desc';
       this.sort = column;
+    },
+
+    // Only what is both ticked and on screen: a filter must not hide targets.
+    get picked() { return this.rows.filter((g) => this.selected.includes(this.key(g))); },
+    get allPicked() { return this.rows.length > 0 && this.picked.length === this.rows.length; },
+    toggleAll() { this.selected = this.allPicked ? [] : this.rows.map((g) => this.key(g)); },
+
+    // Which of the picked guests an action makes sense for.
+    eligible(action) {
+      return this.picked.filter((g) => {
+        if (g.template) return false;
+        if (action === 'start') return g.status === 'stopped';
+        if (action === 'shutdown' || action === 'stop') return g.status === 'running';
+        if (action === 'migrate') return g.node !== this.migrateTarget;
+        return true;
+      });
+    },
+
+    async bulk(action) {
+      const guests = this.eligible(action);
+      if (!guests.length) { ProxUtils.notify('None of the selected guests can do that', 'warning'); return; }
+      const names = guests.map((g) => g.name || g.vmid).join(', ');
+      const verb = { start: 'Start', shutdown: 'Shut down', stop: 'Force stop', migrate: 'Migrate', backup: 'Back up' }[action];
+      if (!confirm(`${verb} ${guests.length} guest(s): ${names}?`)) return;
+      this.bulkBusy = true;
+      // One after another, so a large selection doesn't flood the API.
+      for (const g of guests) {
+        if (action === 'backup') await this.backup(g);
+        else if (action === 'migrate') {
+          const body = new FormData();
+          body.append('target_node', this.migrateTarget);
+          await ProxUtils.powerAction(`${this.url(g)}/migrate`, body);
+        } else await ProxUtils.powerAction(`${this.url(g)}/${action}`);
+      }
+      this.bulkBusy = false;
+      this.selected = [];
+    },
+
+    async backup(g) {
+      try {
+        const r = await ProxUtils.apiJson(`/api/backups/guest/${g.vmid}/run`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ storage: this.backupStorage, mode: 'snapshot', compress: 'zstd' }),
+        });
+        ProxUtils.notify(r.message, 'info');
+        ProxUtils.watchTask(r.upid, `Backup of ${g.name || g.vmid}`);
+      } catch (e) {
+        ProxUtils.notify(`Backup of ${g.name || g.vmid}: ${e.message}`, 'error', 15000);
+      }
+    },
+
+    async loadBackupStorages() {
+      if (this.backupStorages) return;
+      this.backupStorages = [];
+      try {
+        const list = await ProxUtils.apiJson('/api/backups/storages');
+        // The same storage name can exist on several nodes.
+        this.backupStorages = [...new Set(list.map((s) => s.storage))];
+      } catch (e) {
+        this.backupStorages = null;
+        ProxUtils.notify('Could not list backup storages: ' + e.message, 'error');
+      }
     },
 
     // Asked once per guest each time it is seen running.

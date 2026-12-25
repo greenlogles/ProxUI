@@ -2766,7 +2766,10 @@ def index():
 def vms():
     """List all VMs and containers (sorted and filtered in the browser)."""
     resources = get_all_vms_and_containers()
-    return render_template("vms.html", resources=resources)
+    online_nodes = sorted(
+        n["name"] for n in cluster_nodes if n.get("status") == "online"
+    )
+    return render_template("vms.html", resources=resources, online_nodes=online_nodes)
 
 
 def _guest_state(status):
@@ -11306,6 +11309,18 @@ def api_backup_job_run(job_id):
             f"{len(started)} node(s).",
         }
     )
+
+
+@app.route("/api/backups/storages")
+def api_backup_storages():
+    """Storages that can take a backup, without listing what's on them."""
+    proxmox = _any_proxmox()
+    if not proxmox:
+        return jsonify({"error": "No Proxmox connection"}), 404
+    try:
+        return jsonify(_backup_storages(proxmox))
+    except Exception as e:
+        return _proxmox_error_response(e)
 
 
 @app.route("/api/backups/guest/<int:vmid>/run", methods=["POST"])
