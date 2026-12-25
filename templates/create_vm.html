@@ -136,6 +136,28 @@
                         </select>
                     </div>
 
+                    <div class="field">
+                        <label for="vlan">VLAN Tag (Optional)</label>
+                        <input type="number" class="inp" id="vlan" name="vlan" min="1" max="4094"
+                               :placeholder="isClone ? 'Keep template' : 'Untagged'">
+                    </div>
+
+                    <div class="field" x-show="vmType === 'qemu'">
+                        <label for="cpu_type">CPU Type</label>
+                        <select class="inp" id="cpu_type" name="cpu_type">
+                            <option value="" x-text="isClone ? 'Keep template' : 'host (default)'"></option>
+                            <!-- Blank already means host for a new VM. -->
+                            <template x-if="isClone"><option value="host">host</option></template>
+                            {% for cpu in cpu_types if cpu != 'host' %}
+                            <option value="{{ cpu }}">{{ cpu }}</option>
+                            {% endfor %}
+                        </select>
+                        <div class="hint">
+                            <code>host</code> is fastest, but live migration then needs identical CPUs.
+                            Choose an <code>x86-64</code> model for mixed hardware.
+                        </div>
+                    </div>
+
                     <!-- VM-specific: ISO -->
                     <div class="field" x-show="vmType === 'qemu' && !isClone">
                         <label for="iso">ISO Image (Optional)</label>
@@ -217,10 +239,11 @@
                                    name="unprivileged" value="1" checked>
                             <label class="form-check-label" for="unprivileged">Unprivileged container</label>
                         </div>
-                        <div class="form-check">
-                            <input class="form-check-input" type="checkbox" id="start" name="start" value="1" checked>
-                            <label class="form-check-label" for="start">Start after creation</label>
-                        </div>
+                    </div>
+
+                    <div class="form-check mb-3">
+                        <input class="form-check-input" type="checkbox" id="start" name="start" value="1" x-model="start">
+                        <label class="form-check-label" for="start">Start after creation</label>
                     </div>
 
                     <div class="divider my-4"></div>

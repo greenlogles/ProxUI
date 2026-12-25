@@ -7,6 +7,7 @@ export function createVmForm() {
     storages: [],
     selectedStorage: '',
     password: '',
+    start: false,
     sshKeys: '',
     cores: '2',
     memory: '2048',
@@ -44,6 +45,8 @@ export function createVmForm() {
 
     onTypeChange() {
       this.resetHardware();
+      // Containers start by default, VMs usually need an installer first.
+      this.start = this.vmType === 'lxc';
       if (this.node) {
         this.loadStorages();
         this.loadTemplates();
