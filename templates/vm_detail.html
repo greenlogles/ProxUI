@@ -270,6 +270,8 @@
 </div>
 </div><!-- /vmBackups wrapper -->
 
+{% include "_pending_changes.html" %}
+
 <!-- Performance Metrics Charts -->
 <div class="card-x mb-3" x-data="vmMetrics('{{ node }}', '{{ vmid }}')">
     <div class="cx-head flex-wrap gap-2">
