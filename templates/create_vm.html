@@ -37,7 +37,8 @@
                     </div>
 
                     <!-- Creation Method -->
-                    <div class="field">
+                    <!-- Containers are always built from an OS template. -->
+                    <div class="field" x-show="vmType === 'qemu'">
                         <label for="creation_method">Creation Method</label>
                         <select class="inp" id="creation_method" name="creation_method"
                                 x-model="creationMethod" @change="onMethodChange()">
@@ -47,7 +48,7 @@
                     </div>
 
                     <!-- Template Selection -->
-                    <div class="field" x-show="creationMethod === 'template'">
+                    <div class="field" x-show="vmType === 'qemu' && creationMethod === 'template'">
                         <label for="template">Template</label>
                         <select class="inp" id="template" name="template" x-model="selectedTemplate">
                             <option value="">Select template...</option>
@@ -179,7 +180,8 @@
                     <!-- Container-specific: OS Template -->
                     <div class="field" x-show="vmType === 'lxc'">
                         <label for="ostemplate">OS Template</label>
-                        <select class="inp" id="ostemplate" name="ostemplate" x-model="selectedOsTemplate">
+                        <select class="inp" id="ostemplate" name="ostemplate" x-model="selectedOsTemplate"
+                                :required="vmType === 'lxc'">
                             <option value="">Select OS template...</option>
                             <template x-for="t in osTemplates" :key="t.value">
                                 <option :value="t.value" x-text="t.label"></option>
