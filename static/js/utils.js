@@ -206,7 +206,7 @@ export function formatDateTime(unixSeconds) {
   });
 }
 
-export function notify(message, type = 'info') {
+export function notify(message, type = 'info', ms = 5000) {
   const cls = type === 'error' ? 'danger' : type;
   const el = document.createElement('div');
   el.className = `alert alert-${cls} alert-dismissible fade show position-fixed`;
@@ -218,5 +218,44 @@ export function notify(message, type = 'info') {
   btn.setAttribute('data-bs-dismiss', 'alert');
   el.appendChild(btn);
   document.body.appendChild(el);
-  setTimeout(() => el.remove(), 5000);
+  setTimeout(() => el.remove(), ms);
+}
+
+// Tasks started from this tab whose outcome hasn't been reported yet. Kept in
+// sessionStorage so a page change doesn't lose them.
+const WATCH_KEY = 'watchedTasks';
+let watchTimer = null;
+
+const watched = () => JSON.parse(sessionStorage.getItem(WATCH_KEY) || '{}');
+
+export function watchTask(upid, label) {
+  sessionStorage.setItem(WATCH_KEY, JSON.stringify({ ...watched(), [upid]: { label, since: Date.now() } }));
+  resumeTaskWatch();
+}
+
+export function resumeTaskWatch() {
+  if (watchTimer || !Object.keys(watched()).length) return;
+  watchTimer = setTimeout(checkWatchedTasks, 1500);
+}
+
+async function checkWatchedTasks() {
+  for (const [upid, task] of Object.entries(watched())) {
+    let status;
+    try {
+      status = await apiJson(`/api/task-status/${encodeURIComponent(upid)}`);
+    } catch {
+      // Keep trying for an hour, then give up quietly.
+      if (Date.now() - task.since < 3600_000) continue;
+    }
+    if (status?.running) continue;
+    const left = watched();
+    delete left[upid];
+    sessionStorage.setItem(WATCH_KEY, JSON.stringify(left));
+    if (!status) continue;
+    if (status.exitstatus === 'OK') notify(`${task.label} succeeded`, 'success');
+    else if (status.exitstatus.startsWith('WARNINGS')) notify(`${task.label} finished with ${status.exitstatus.toLowerCase()}`, 'warning', 15000);
+    else notify(`${task.label} failed: ${status.exitstatus || 'unknown error'}`, 'error', 30000);
+  }
+  watchTimer = null;
+  resumeTaskWatch();
 }

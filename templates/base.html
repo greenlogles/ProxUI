@@ -71,6 +71,12 @@
       import * as ProxUtils from "{{ url_for('static', filename='js/utils.js') }}";
       import { globalJobs, clusterSwitcher } from "{{ url_for('static', filename='js/chrome.js') }}";
       window.ProxUtils = ProxUtils;
+      // Module scripts run after the document is parsed, so the spans exist.
+      document.querySelectorAll('[data-watch-task]').forEach((el) => {
+        const { upid, label } = JSON.parse(el.dataset.watchTask);
+        ProxUtils.watchTask(upid, label);
+      });
+      ProxUtils.resumeTaskWatch();
       function registerChrome() {
         window.Alpine.data('globalJobs', globalJobs);
         window.Alpine.data('clusterSwitcher', clusterSwitcher);
@@ -314,10 +320,14 @@
                     {% with messages = get_flashed_messages(with_categories=true) %}
                         {% if messages %}
                             {% for category, message in messages %}
+                                {% if category == 'watch' %}
+                                <span hidden data-watch-task="{{ message }}"></span>
+                                {% else %}
                                 <div class="alert alert-{{ 'danger' if category == 'error' else category }} alert-dismissible fade show" role="alert">
                                     {{ message }}
                                     <button type="button" class="btn-close" data-bs-dismiss="alert"></button>
                                 </div>
+                                {% endif %}
                             {% endfor %}
                         {% endif %}
                     {% endwith %}

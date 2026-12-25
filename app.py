@@ -2968,6 +2968,37 @@ def vm_clone(node, vmid):
         return redirect(url_for("vms"))
 
 
+def _watch_task(upid, label):
+    """Announce a task as requested and let the browser report how it ends.
+
+    PVE only queues the work, so success isn't known when the POST returns.
+    """
+    flash(f"{label} requested", "info")
+    if isinstance(upid, str) and upid.startswith("UPID:"):
+        flash(json.dumps({"upid": upid, "label": label}), "watch")
+
+
+@app.route("/api/task-status/<path:upid>")
+def api_task_status(upid):
+    """Whether a task is still running, and how it ended."""
+    parsed = _parse_upid(upid)
+    if not parsed:
+        return jsonify({"error": "Invalid task ID"}), 400
+    proxmox = get_proxmox_connection(parsed["node"], auto_renew=True)
+    if not proxmox:
+        return jsonify({"error": "Node not found"}), 404
+    try:
+        status = proxmox.nodes(parsed["node"]).tasks(upid).status.get()
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+    return jsonify(
+        {
+            "running": status.get("status") == "running",
+            "exitstatus": status.get("exitstatus", ""),
+        }
+    )
+
+
 @app.route("/vm/<node>/<vmid>/<action>", methods=["POST"])
 def vm_action(node, vmid, action):
     """Perform action on VM"""
@@ -2990,34 +3021,25 @@ def vm_action(node, vmid, action):
             vm = proxmox.nodes(node).lxc(vmid)
 
         # Perform action
+        kind = "VM" if vm_type == "qemu" else "Container"
         if action == "start":
-            vm.status.start.post()
-            flash(f"VM {vmid} started successfully", "success")
+            _watch_task(vm.status.start.post(), f"{kind} {vmid}: start")
         elif action == "stop":
-            vm.status.stop.post()
-            flash(f"VM {vmid} stopped successfully", "success")
+            _watch_task(vm.status.stop.post(), f"{kind} {vmid}: stop")
         elif action == "shutdown":
-            vm.status.shutdown.post()
-            flash(f"VM {vmid} shutdown initiated", "success")
+            _watch_task(vm.status.shutdown.post(), f"{kind} {vmid}: shutdown")
         elif action == "reset" and vm_type == "qemu":
-            vm.status.reset.post()
-            flash(f"VM {vmid} reset successfully", "success")
+            _watch_task(vm.status.reset.post(), f"{kind} {vmid}: reset")
         elif action == "reboot":
-            vm.status.reboot.post()
-            label = "VM" if vm_type == "qemu" else "Container"
-            flash(f"{label} {vmid} reboot initiated", "success")
+            _watch_task(vm.status.reboot.post(), f"{kind} {vmid}: reboot")
         elif action == "suspend" and vm_type == "qemu":
-            vm.status.suspend.post()
-            flash(f"VM {vmid} paused", "success")
+            _watch_task(vm.status.suspend.post(), f"{kind} {vmid}: pause")
         elif action == "hibernate" and vm_type == "qemu":
-            vm.status.suspend.post(todisk=1)
-            flash(f"VM {vmid} hibernation started", "success")
+            _watch_task(vm.status.suspend.post(todisk=1), f"{kind} {vmid}: hibernate")
         elif action == "resume" and vm_type == "qemu":
-            vm.status.resume.post()
-            flash(f"VM {vmid} resumed", "success")
+            _watch_task(vm.status.resume.post(), f"{kind} {vmid}: resume")
         elif action == "template":
-            vm.template.post()
-            flash(f"{vmid} is being converted to a template", "success")
+            _watch_task(vm.template.post(), f"{kind} {vmid}: convert to template")
         elif action == "migrate":
             target_node = request.form.get("target_node")
             target_storage = request.form.get("target_storage")
@@ -3057,15 +3079,9 @@ def vm_action(node, vmid, action):
                     if target_storage:
                         params["target-storage"] = target_storage
 
-                vm.migrate.post(**params)
-
-                vm_type_name = "VM" if vm_type == "qemu" else "Container"
-                storage_note = (
-                    f" (disks to storage {target_storage})" if target_storage else ""
-                )
-                flash(
-                    f"{vm_type_name} {vmid} migration to {target_node} started{storage_note}",
-                    "success",
+                _watch_task(
+                    vm.migrate.post(**params),
+                    f"{kind} {vmid}: migration to {target_node}",
                 )
             else:
                 flash("Target node not specified", "error")
