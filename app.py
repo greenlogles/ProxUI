@@ -3044,66 +3044,29 @@ def vm_action(node, vmid, action):
                 print(f"Error checking migration status: {e}")
 
             if target_node:
-                vm_type_name = "VM" if vm_type == "qemu" else "Container"
-
-                if target_storage:
-                    # Two-step process: migrate VM/container, then move storage
-                    try:
-                        # Step 1: Migrate the VM/container with local disks
-                        if vm_type == "qemu":
-                            # VMs can use live migration
-                            migrate_params = {
-                                "target": target_node,
-                                "online": 1,
-                                "with-local-disks": 1,
-                            }
-                        else:
-                            # LXC containers must use offline migration with restart
-                            migrate_params = {
-                                "target": target_node,
-                                "with-local-disks": 1,
-                                "restart": 1,
-                            }
-
-                        vm.migrate.post(**migrate_params)
-
-                        migration_type = "live" if vm_type == "qemu" else "offline"
-                        flash(
-                            f"{vm_type_name} {vmid} {migration_type} migration to {target_node} started (storage will remain on current storage)",
-                            "success",
-                        )
-
-                    except Exception as migrate_error:
-                        # If migration with storage fails, try without storage migration
-                        try:
-                            if vm_type == "qemu":
-                                simple_params = {"target": target_node, "online": 1}
-                            else:
-                                simple_params = {"target": target_node, "restart": 1}
-
-                            vm.migrate.post(**simple_params)
-                            migration_type = "live" if vm_type == "qemu" else "offline"
-                            flash(
-                                f"{vm_type_name} {vmid} {migration_type} migration to {target_node} started (storage migration not supported)",
-                                "warning",
-                            )
-                        except Exception as simple_error:
-                            raise migrate_error
+                params = {"target": target_node}
+                if vm_type == "qemu":
+                    # Live migration when running; local disks are copied along.
+                    params["online"] = 1
+                    params["with-local-disks"] = 1
+                    if target_storage:
+                        params["targetstorage"] = target_storage
                 else:
-                    # Simple migration without storage
-                    if vm_type == "qemu":
-                        # VMs can use live migration
-                        migrate_params = {"target": target_node, "online": 1}
-                    else:
-                        # LXC containers must use offline migration with restart
-                        migrate_params = {"target": target_node, "restart": 1}
+                    # Containers can't migrate live, PVE restarts them.
+                    params["restart"] = 1
+                    if target_storage:
+                        params["target-storage"] = target_storage
 
-                    vm.migrate.post(**migrate_params)
-                    migration_type = "live" if vm_type == "qemu" else "offline"
-                    flash(
-                        f"{vm_type_name} {vmid} {migration_type} migration to {target_node} started",
-                        "success",
-                    )
+                vm.migrate.post(**params)
+
+                vm_type_name = "VM" if vm_type == "qemu" else "Container"
+                storage_note = (
+                    f" (disks to storage {target_storage})" if target_storage else ""
+                )
+                flash(
+                    f"{vm_type_name} {vmid} migration to {target_node} started{storage_note}",
+                    "success",
+                )
             else:
                 flash("Target node not specified", "error")
         else:
