@@ -3015,6 +3015,9 @@ def vm_action(node, vmid, action):
         elif action == "resume" and vm_type == "qemu":
             vm.status.resume.post()
             flash(f"VM {vmid} resumed", "success")
+        elif action == "template":
+            vm.template.post()
+            flash(f"{vmid} is being converted to a template", "success")
         elif action == "migrate":
             target_node = request.form.get("target_node")
             target_storage = request.form.get("target_storage")

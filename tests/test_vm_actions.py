@@ -80,6 +80,12 @@ class TestVmActions(unittest.TestCase):
             response = self.client.get("/api/vm/node1/100/status")
         self.assertEqual(response.get_json()["status"], "paused")
 
+    def test_convert_to_template(self):
+        for vm_type in ("qemu", "lxc"):
+            proxmox, guest = proxmox_with_guest(vm_type)
+            self.post(proxmox, "template")
+            guest.template.post.assert_called_once_with()
+
 
 if __name__ == "__main__":
     unittest.main()
