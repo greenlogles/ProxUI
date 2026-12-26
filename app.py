@@ -7362,6 +7362,132 @@ def api_vm_resize_disk(node, vmid):
         return jsonify({"error": str(e)}), 500
 
 
+PASSTHROUGH_SLOTS = {"pci": ("hostpci", 16), "usb": ("usb", 14)}
+PASSTHROUGH_KEY = re.compile(r"(hostpci|usb)\d+")
+PASSTHROUGH_ID = {
+    ("pci", "device"): re.compile(
+        r"([0-9a-fA-F]{4}:)?[0-9a-fA-F]{2}:[0-9a-fA-F]{2}(\.[0-7])?"
+    ),
+    ("usb", "device"): re.compile(r"[0-9a-fA-F]{4}:[0-9a-fA-F]{4}"),
+    ("pci", "mapping"): re.compile(r"[A-Za-z][A-Za-z0-9_-]+"),
+    ("usb", "mapping"): re.compile(r"[A-Za-z][A-Za-z0-9_-]+"),
+}
+
+
+def _is_q35(config):
+    return "q35" in str(config.get("machine", ""))
+
+
+def _host_pci_devices(proxmox, node):
+    devices = []
+    for d in proxmox.nodes(node).hardware.pci.get():
+        name = " ".join(filter(None, [d.get("vendor_name"), d.get("device_name")]))
+        group = d.get("iommugroup", -1)
+        label = f"{d['id']} {name}".strip()
+        if group is not None and int(group) >= 0:
+            label += f" (IOMMU group {group})"
+        devices.append({"id": d["id"], "label": label})
+    return sorted(devices, key=lambda d: d["id"])
+
+
+def _host_usb_devices(proxmox, node):
+    devices = {}
+    for d in proxmox.nodes(node).hardware.usb.get():
+        # Class 9 is a hub, which cannot be passed through.
+        if str(d.get("class")) == "9" or not d.get("vendid"):
+            continue
+        ident = ":".join(
+            str(d.get(k, "")).removeprefix("0x") for k in ("vendid", "prodid")
+        )
+        name = " ".join(filter(None, [d.get("manufacturer"), d.get("product")]))
+        devices[ident] = {"id": ident, "label": f"{ident} {name}".strip()}
+    return sorted(devices.values(), key=lambda d: d["id"])
+
+
+@app.route("/api/vm/<node>/<vmid>/passthrough", methods=["GET", "POST"])
+def api_vm_passthrough(node, vmid):
+    """List a VM's passed-through and available host devices, or add one."""
+    proxmox = get_proxmox_connection(node, auto_renew=True)
+    if not proxmox:
+        return jsonify({"error": "Node not found"}), 404
+
+    try:
+        config = proxmox.nodes(node).qemu(vmid).config.get()
+    except Exception as e:
+        return _proxmox_error_response(e)
+
+    if request.method == "GET":
+        result = {
+            "current": [
+                {"key": k, "value": config[k]}
+                for k in sorted(config)
+                if PASSTHROUGH_KEY.fullmatch(k)
+            ],
+            "q35": _is_q35(config),
+            "warnings": [],
+        }
+        # Each list needs its own permission, so one failing must not hide the rest.
+        sources = {
+            "pci": lambda: _host_pci_devices(proxmox, node),
+            "usb": lambda: _host_usb_devices(proxmox, node),
+        }
+        mappings = {}
+        for kind, fetch in sources.items():
+            try:
+                result[kind] = fetch()
+            except Exception as e:
+                result[kind] = []
+                result["warnings"].append(f"Cannot list {kind.upper()} devices: {e}")
+            try:
+                endpoint = getattr(proxmox.cluster.mapping, kind)
+                mappings[kind] = [{"id": m["id"]} for m in endpoint.get()]
+            except Exception:
+                mappings[kind] = []
+        result["mappings"] = mappings
+        return jsonify(result)
+
+    data = request.get_json(silent=True) or {}
+    kind = data.get("kind")
+    source = data.get("source")
+    ident = str(data.get("id", ""))
+    pattern = PASSTHROUGH_ID.get((str(kind), str(source)))
+    if not pattern or not pattern.fullmatch(ident):
+        return jsonify({"error": "Invalid device selection"}), 400
+
+    value = f"mapping={ident}" if source == "mapping" else f"host={ident}"
+    if data.get("pcie"):
+        if kind != "pci" or not _is_q35(config):
+            return jsonify({"error": "PCIe needs the q35 machine type"}), 400
+        value += ",pcie=1"
+
+    prefix, count = PASSTHROUGH_SLOTS[kind]
+    key = next(
+        (f"{prefix}{i}" for i in range(count) if f"{prefix}{i}" not in config), None
+    )
+    if not key:
+        return jsonify({"error": f"No free {prefix} slot"}), 400
+    try:
+        proxmox.nodes(node).qemu(vmid).config.put(**{key: value})
+    except Exception as e:
+        return _proxmox_error_response(e)
+    return jsonify({"success": True, "message": f"Device added as {key}."})
+
+
+@app.route("/api/vm/<node>/<vmid>/passthrough/<key>", methods=["DELETE"])
+def api_vm_passthrough_remove(node, vmid, key):
+    """Remove a passed-through device from a VM."""
+    proxmox = get_proxmox_connection(node, auto_renew=True)
+    if not proxmox:
+        return jsonify({"error": "Node not found"}), 404
+    if not PASSTHROUGH_KEY.fullmatch(key):
+        return jsonify({"error": f"'{key}' is not a passthrough device"}), 400
+    try:
+        proxmox.nodes(node).qemu(vmid).config.put(delete=key)
+    except Exception as e:
+        return _proxmox_error_response(e)
+    return jsonify({"success": True, "message": f"{key} removed."})
+
+
 @app.route("/api/vm/<node>/<vmid>/disks", methods=["POST"])
 def api_vm_add_disk(node, vmid):
     """Allocate a new disk (QEMU) or mount point (LXC) on an existing guest."""

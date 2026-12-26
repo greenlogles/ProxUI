@@ -1,0 +1,54 @@
+<!-- PCI / USB passthrough -->
+<div class="row justify-content-center mt-3" x-data="passthroughCard('{{ node }}', '{{ vm.vmid }}')">
+    <div class="col-md-8">
+        <div class="card-x">
+            <div class="cx-head d-flex justify-content-between align-items-center">
+                <span class="cx-title"><i class="bi bi-usb-symbol" style="color:var(--accent)"></i> PCI &amp; USB Passthrough</span>
+                <button type="button" class="btn-x" x-show="!loaded" :disabled="loading" @click="load()">Show devices</button>
+            </div>
+            <div class="cx-body" x-show="loaded || error || loading" x-cloak>
+                <div x-show="loading && !loaded">Loading…</div>
+                <div x-show="error" class="callout danger py-2"><span x-text="error"></span></div>
+                <template x-if="loaded">
+                    <div>
+                        <table class="tbl mb-3" x-show="current.length">
+                            <thead><tr><th>Key</th><th>Setting</th><th></th></tr></thead>
+                            <tbody>
+                                <template x-for="d in current" :key="d.key">
+                                    <tr>
+                                        <td class="mono" x-text="d.key"></td>
+                                        <td class="mono" x-text="d.value"></td>
+                                        <td class="num"><button type="button" class="act-btn" title="Remove device" :disabled="busy" @click="remove(d.key)"><i class="bi bi-trash"></i></button></td>
+                                    </tr>
+                                </template>
+                            </tbody>
+                        </table>
+                        <div class="text-faint mb-3" x-show="!current.length">No devices passed through.</div>
+
+                        <div class="d-flex flex-wrap gap-2 align-items-center">
+                            <select class="inp" style="width:auto" aria-label="Device type" x-model="kind" @change="choice = ''">
+                                <option value="pci">PCI</option>
+                                <option value="usb">USB</option>
+                            </select>
+                            <select class="inp" style="flex:1;min-width:220px" aria-label="Device" x-model="choice">
+                                <option value="">Choose a device</option>
+                                <template x-for="o in options" :key="o.value">
+                                    <option :value="o.value" x-text="o.label"></option>
+                                </template>
+                            </select>
+                            <label class="d-flex align-items-center gap-1" x-show="kind === 'pci'">
+                                <input type="checkbox" x-model="pcie" :disabled="!q35"> PCIe
+                            </label>
+                            <button type="button" class="btn-x primary" :disabled="busy || !choice" @click="add()">Add</button>
+                        </div>
+                        <div class="text-muted-2 small mt-2">
+                            Changes apply after the VM is stopped and started.
+                            <span x-show="kind === 'pci'">The host needs IOMMU enabled. Adding a device that is not a resource mapping requires ProxUI to log in as root@pam with a password. PCIe needs the q35 machine type.</span>
+                        </div>
+                        <template x-for="w in warnings" :key="w"><div class="text-muted-2 small" x-text="w"></div></template>
+                    </div>
+                </template>
+            </div>
+        </div>
+    </div>
+</div>

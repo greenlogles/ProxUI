@@ -654,6 +654,8 @@
 {% endif %}
 
 {% if vm_type != 'lxc' %}
+{% include "_passthrough_card.html" %}
+
 <!-- Cloud-Init -->
 <div class="row justify-content-center mt-3"
      x-data="cloudInit('{{ node }}', '{{ vm.vmid }}')"
@@ -3296,6 +3298,12 @@ document.addEventListener('DOMContentLoaded', function() {
 });
 </script>
 {% if vm_type != 'lxc' %}
+<script type="module">
+  import { passthroughCard } from "{{ url_for('static', filename='js/passthrough.js') }}";
+  const register = () => window.Alpine.data('passthroughCard', passthroughCard);
+  if (window.Alpine) register();
+  else document.addEventListener('alpine:init', register);
+</script>
 <script type="module">
 import * as ProxUtils from "{{ url_for('static', filename='js/utils.js') }}";
 
