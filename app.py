@@ -3095,6 +3095,29 @@ def tasks():
     return render_template("tasks.html")
 
 
+def build_lxc_params(data):
+    """PVE container-create parameters, shared by the Create page and the API."""
+    params = {
+        "vmid": int(data["vmid"]),
+        "ostemplate": data["ostemplate"],
+        "hostname": data["hostname"],
+        "storage": data["storage"],
+        "rootfs": f"{data['storage']}:{data.get('rootfs_size') or 8}",
+        "cores": int(data.get("cores", 1)),
+        "memory": int(data.get("memory", 512)),
+        "swap": int(data.get("swap", 512)),
+        "unprivileged": 1 if data.get("unprivileged", True) else 0,
+        "start": 1 if data.get("start", False) else 0,
+    }
+    if data.get("net0"):
+        params["net0"] = data["net0"]
+    if data.get("password"):
+        params["password"] = data["password"]
+    if data.get("ssh_public_keys"):
+        params["ssh-public-keys"] = data["ssh_public_keys"]
+    return params
+
+
 @app.route("/create", methods=["GET", "POST"])
 def create_vm():
     """Create new VM or container"""
@@ -3220,18 +3243,28 @@ def create_vm():
                     flash("OS Template must be selected", "error")
                     return redirect(url_for("create_vm"))
 
-                params = {
-                    "vmid": vmid,
-                    "ostemplate": ostemplate,
-                    "hostname": name,
-                    "memory": int(request.form.get("memory", 512)),
-                    "cores": int(request.form.get("cores", 1)),
-                    "net0": f"name=eth0,bridge={bridge},ip=dhcp",
-                }
+                if not storage:
+                    flash("Storage must be selected", "error")
+                    return redirect(url_for("create_vm"))
 
-                # Add storage
-                if storage:
-                    params["rootfs"] = f"{storage}:{disk_size}"
+                params = build_lxc_params(
+                    {
+                        "vmid": vmid,
+                        "ostemplate": ostemplate,
+                        "hostname": name,
+                        "storage": storage,
+                        "rootfs_size": disk_size,
+                        "cores": request.form.get("cores", 1),
+                        "memory": request.form.get("memory", 512),
+                        "unprivileged": bool(request.form.get("unprivileged")),
+                        "start": bool(request.form.get("start")),
+                        "net0": f"name=eth0,bridge={bridge},ip=dhcp",
+                        "password": request.form.get("password"),
+                        "ssh_public_keys": request.form.get(
+                            "ssh_public_keys", ""
+                        ).strip(),
+                    }
+                )
 
                 # Create the container
                 proxmox.nodes(node).lxc.create(**params)
@@ -5454,31 +5487,7 @@ def api_create_lxc(node):
         if not vmid:
             vmid = proxmox.cluster.nextid.get()
 
-        # Build container creation parameters
-        params = {
-            "vmid": int(vmid),
-            "ostemplate": ostemplate,
-            "hostname": hostname,
-            "storage": storage,
-            "rootfs": f"{storage}:{data.get('rootfs_size', 8)}",
-            "cores": int(data.get("cores", 1)),
-            "memory": int(data.get("memory", 512)),
-            "swap": int(data.get("swap", 512)),
-            "unprivileged": 1 if data.get("unprivileged", True) else 0,
-            "start": 1 if data.get("start", False) else 0,
-        }
-
-        # Network configuration
-        if data.get("net0"):
-            params["net0"] = data["net0"]
-
-        # Password (optional)
-        if data.get("password"):
-            params["password"] = data["password"]
-
-        # SSH public keys (optional)
-        if data.get("ssh_public_keys"):
-            params["ssh-public-keys"] = data["ssh_public_keys"]
+        params = build_lxc_params({**data, "vmid": vmid})
 
         # Create the container
         task = proxmox.nodes(node).lxc.post(**params)

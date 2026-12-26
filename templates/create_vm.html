@@ -194,6 +194,35 @@
                         </select>
                     </div>
 
+                    <!-- Container-specific: login and runtime options -->
+                    <div x-show="vmType === 'lxc'">
+                        <div class="field">
+                            <label for="password">Root Password</label>
+                            <input type="password" class="inp" id="password" name="password"
+                                   autocomplete="new-password" x-model="password"
+                                   :minlength="vmType === 'lxc' ? 5 : null">
+                        </div>
+                        <div class="field">
+                            <label for="ssh_public_keys">SSH Public Keys</label>
+                            <textarea class="inp" id="ssh_public_keys" name="ssh_public_keys" rows="2"
+                                      x-model="sshKeys" placeholder="ssh-ed25519 AAAA..."></textarea>
+                            <div class="hint">One key per line.</div>
+                        </div>
+                        <div class="callout warn mb-3" x-show="!password && !sshKeys.trim()">
+                            <i class="bi bi-exclamation-triangle"></i>
+                            Without a password or SSH key you will not be able to log in to this container.
+                        </div>
+                        <div class="form-check">
+                            <input class="form-check-input" type="checkbox" id="unprivileged"
+                                   name="unprivileged" value="1" checked>
+                            <label class="form-check-label" for="unprivileged">Unprivileged container</label>
+                        </div>
+                        <div class="form-check">
+                            <input class="form-check-input" type="checkbox" id="start" name="start" value="1" checked>
+                            <label class="form-check-label" for="start">Start after creation</label>
+                        </div>
+                    </div>
+
                     <div class="divider my-4"></div>
                     <div class="d-flex gap-2 justify-content-end">
                         <a href="{{ url_for('vms') }}" class="btn-x ghost">Cancel</a>
