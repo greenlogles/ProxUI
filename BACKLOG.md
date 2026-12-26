@@ -44,20 +44,23 @@ layout not assessed). Sizes: S < 1 day, M 1-3 days, L more.
 ## P3 - optional, likely outside "light-weight addition"
 
 - [#85] PCI / USB passthrough for VMs (L)
-- [#86] HA resources and replication, per guest (L); no groups/rules or cluster overview
+- [#86] HA resources and replication, per guest (L)
+- [#88] Cluster HA overview and placement rules (M); PVE 9 rules only, not the older groups
+- [#89] PCI / USB resource mappings (M)
 - [#84] Node disk SMART, syslog, services (M)
 - Users, permissions, pools, Ceph management (L) - not done; left to the PVE UI
 
 ## Status, 2026-12-25
 
-Items 1-21 and three P3 items have open PRs (numbers above); none merged.
+Items 1-21 and five P3 items have open PRs (numbers above); none merged.
 
 Merge order within the stacks:
 
 - 63, 68, 69, 70, 71, 76, 77, 78, 79 (merge 64 before 76)
 - 65, 66, 67, 80
 - 72, 74
+- 88, 89
 - 64, 73, 75, 81, 82, 83, 84, 85, 86 are independent
 
-Merging all 24 gives one conflict, in `run_clone_job()` (66 and 70): keep both
+Merging all of them gives one conflict, in `run_clone_job()` (66 and 70): keep both
 new parameters with `overrides` first, and keep the LXC early return.
