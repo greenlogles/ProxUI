@@ -1,0 +1,93 @@
+<!-- Move a disk or volume to another storage -->
+<div class="row justify-content-center mt-3" x-data="moveDisk('{{ node }}', '{{ vm.vmid }}', '{{ vm_type }}')" x-show="disks.length">
+    <div class="col-md-8">
+        <div class="card-x">
+            <div class="cx-head"><span class="cx-title"><i class="bi bi-arrow-left-right"></i> Move Disk</span></div>
+            <div class="cx-body">
+                {% if vm_type == 'lxc' and vm.status != 'stopped' %}
+                <div class="callout info mb-3"><i class="bi bi-info-circle"></i> Stop the container to move its volumes.</div>
+                {% endif %}
+                <div class="row">
+                    <div class="col-md-6"><div class="field">
+                        <label for="moveDiskKey">Disk</label>
+                        <select class="inp" id="moveDiskKey" x-model="disk">
+                            <option value="">Select disk...</option>
+                            <template x-for="d in disks" :key="d.key">
+                                <option :value="d.key" x-text="d.key + ' (' + d.storage + ')'"></option>
+                            </template>
+                        </select>
+                    </div></div>
+                    <div class="col-md-6"><div class="field">
+                        <label for="moveDiskStorage">Target storage</label>
+                        <select class="inp" id="moveDiskStorage" x-model="storage">
+                            <option value="">Select storage...</option>
+                            <template x-for="s in targets" :key="s.storage">
+                                <option :value="s.storage" x-text="s.storage + ' (' + s.type + ') - ' + s.available_gb + ' GB free'"></option>
+                            </template>
+                        </select>
+                    </div></div>
+                </div>
+                <div class="form-check mb-3">
+                    <input class="form-check-input" type="checkbox" id="moveDiskDelete" x-model="deleteSource">
+                    <label class="form-check-label" for="moveDiskDelete">Delete the source disk after moving</label>
+                    <div class="hint">Otherwise it stays on the guest as an unused disk.</div>
+                </div>
+                <div class="d-flex justify-content-end">
+                    <button type="button" class="btn-x primary" @click="move()"
+                            :disabled="!disk || !storage || moving{{ ' || true' if vm_type == 'lxc' and vm.status != 'stopped' else '' }}">
+                        <i class="bi bi-arrow-left-right"></i> Move
+                    </button>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+
+<script type="module">
+  function moveDisk(node, vmid, vmType) {
+    const isDiskKey = vmType === 'qemu' ? /^((scsi|virtio|sata|ide|efidisk|tpmstate)\d+)$/ : /^(rootfs|mp\d+)$/;
+    return {
+      disks: [], storages: [], disk: '', storage: '', deleteSource: true, moving: false,
+      // The disk's current storage is not a destination.
+      get targets() {
+        const from = this.disks.find((d) => d.key === this.disk)?.storage;
+        return this.storages.filter((s) => s.storage !== from);
+      },
+      async init() {
+        try {
+          const [config, storages] = await Promise.all([
+            window.ProxUtils.apiJson(`/api/vm/${node}/${vmid}/config`),
+            window.ProxUtils.apiJson(`/api/node/${node}/storages?vm_type=${vmType}`),
+          ]);
+          this.storages = Array.isArray(storages) ? storages : [];
+          this.disks = Object.entries(config)
+            // Skip CD drives, the cloud-init drive and bind mounts (host paths).
+            .filter(([k, v]) => isDiskKey.test(k) && !/media=cdrom|cloudinit/.test(v) && !String(v).startsWith('/'))
+            .map(([k, v]) => ({ key: k, storage: String(v).split(':')[0] }));
+        } catch (e) {
+          window.ProxUtils.notify('Could not load disks: ' + e.message, 'error');
+        }
+      },
+      async move() {
+        if (!confirm(`Move ${this.disk} to ${this.storage}?`)) return;
+        this.moving = true;
+        try {
+          const r = await window.ProxUtils.apiJson(`/api/vm/${node}/${vmid}/disks/${this.disk}/move`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ storage: this.storage, delete_source: this.deleteSource }),
+          });
+          if (r.error) throw new Error(r.error);
+          window.ProxUtils.notify('Move started. Progress is shown under Tasks.', 'success');
+          this.disk = this.storage = '';
+        } catch (e) {
+          window.ProxUtils.notify('Could not move the disk: ' + e.message, 'error');
+        } finally {
+          this.moving = false;
+        }
+      },
+    };
+  }
+  const register = () => window.Alpine.data('moveDisk', moveDisk);
+  if (window.Alpine) register(); else document.addEventListener('alpine:init', register);
+</script>

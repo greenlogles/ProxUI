@@ -7162,6 +7162,33 @@ def api_vm_remove_disk(node, vmid, key):
         return _proxmox_error_response(e)
 
 
+@app.route("/api/vm/<node>/<vmid>/disks/<key>/move", methods=["POST"])
+def api_vm_move_disk(node, vmid, key):
+    """Move a VM disk or container volume to another storage."""
+    data = request.get_json(silent=True) or {}
+    storage = data.get("storage")
+    if not storage:
+        return jsonify({"error": "Target storage is required"}), 400
+
+    proxmox = get_proxmox_connection(node, auto_renew=True)
+    if not proxmox:
+        return jsonify({"error": "Node not found"}), 404
+
+    try:
+        vm_type = _guest_type(proxmox, node, vmid)
+        guest = _guest_endpoint(proxmox, node, vmid, vm_type)
+        params = {"storage": storage}
+        if data.get("delete_source"):
+            params["delete"] = 1
+        if vm_type == "qemu":
+            task = guest.move_disk.post(disk=key, **params)
+        else:
+            task = guest.move_volume.post(volume=key, **params)
+        return jsonify({"success": True, "task": task})
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
 @app.route("/api/vm/<node>/<vmid>/netifs", methods=["POST"])
 def api_vm_add_netif(node, vmid):
     """Add a new network interface (netN) to an existing guest."""
