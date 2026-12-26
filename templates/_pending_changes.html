@@ -1,0 +1,71 @@
+<!-- Config changes PVE has accepted but not yet applied to the running guest -->
+<div class="card-x mb-3" x-data="pendingChanges('{{ node }}', '{{ vmid }}')" x-show="changes.length" x-cloak>
+    <div class="cx-head flex-wrap gap-2">
+        <i class="bi bi-hourglass-split" style="color:var(--warn)"></i>
+        <span class="cx-title">Pending changes</span>
+        <button type="button" class="btn-x sm ms-auto" @click="revert(changes.map(c => c.key))" :disabled="busy">
+            <i class="bi bi-arrow-counterclockwise"></i> Revert all
+        </button>
+    </div>
+    <div class="cx-body">
+        <div class="hint mb-2">Saved, but the guest still runs with the old values. They apply after a reboot from ProxUI or Proxmox, or a shutdown and start.</div>
+        <div class="tbl-scroll">
+            <table class="tbl">
+                <thead><tr><th>Setting</th><th>Now</th><th>After reboot</th><th></th></tr></thead>
+                <tbody>
+                    <template x-for="c in changes" :key="c.key">
+                        <tr>
+                            <td class="mono" x-text="c.key"></td>
+                            <td class="mono text-break" x-text="c.value ?? '—'"></td>
+                            <td class="mono text-break" x-text="c.delete ? 'removed' : c.pending"></td>
+                            <td class="num">
+                                <button type="button" class="btn-x sm" @click="revert([c.key])" :disabled="busy">Revert</button>
+                            </td>
+                        </tr>
+                    </template>
+                </tbody>
+            </table>
+        </div>
+    </div>
+</div>
+
+<script type="module">
+  function pendingChanges(node, vmid) {
+    const url = `/api/vm/${node}/${vmid}/pending`;
+    return {
+      changes: [], busy: false, _poller: null,
+      async load() {
+        try {
+          const data = await window.ProxUtils.apiJson(url);
+          if (Array.isArray(data)) this.changes = data;
+        } catch (e) {
+          console.error('Error loading pending changes:', e);
+        }
+      },
+      init() {
+        this.load();
+        this._poller = window.ProxUtils.createAdaptivePoller(() => this.load(), 10000);
+      },
+      destroy() { this._poller?.destroy(); },
+      async revert(keys) {
+        if (!confirm(`Discard the pending change to ${keys.join(', ')}?`)) return;
+        this.busy = true;
+        try {
+          await window.ProxUtils.apiJson(url, {
+            method: 'DELETE',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ keys }),
+          });
+          window.ProxUtils.notify('Reverted', 'success');
+          await this.load();
+        } catch (e) {
+          window.ProxUtils.notify('Could not revert: ' + e.message, 'error');
+        } finally {
+          this.busy = false;
+        }
+      },
+    };
+  }
+  const register = () => window.Alpine.data('pendingChanges', pendingChanges);
+  if (window.Alpine) register(); else document.addEventListener('alpine:init', register);
+</script>

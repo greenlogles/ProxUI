@@ -6244,6 +6244,36 @@ def api_vm_config(node, vmid):
         return jsonify({"error": str(e)}), 500
 
 
+@app.route("/api/vm/<node>/<vmid>/pending", methods=["GET", "DELETE"])
+def api_vm_pending(node, vmid):
+    """List, or revert, config changes waiting for the guest to restart."""
+    proxmox = get_proxmox_connection(node, auto_renew=True)
+    if not proxmox:
+        return jsonify({"error": "Node not found"}), 404
+
+    try:
+        guest = _guest_endpoint(proxmox, node, vmid, _guest_type(proxmox, node, vmid))
+        if request.method == "DELETE":
+            keys = (request.get_json(silent=True) or {}).get("keys") or []
+            if not keys or not all(
+                isinstance(k, str) and re.fullmatch(r"[a-z]+\d*", k) for k in keys
+            ):
+                return jsonify({"error": "No valid settings to revert"}), 400
+            guest.config.put(revert=",".join(keys))
+            return jsonify({"success": True})
+
+        # PVE lists every setting; only those with a change carry these fields.
+        return jsonify(
+            [
+                item
+                for item in guest.pending.get()
+                if "pending" in item or item.get("delete")
+            ]
+        )
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
 # Snapshots API
 # PVE validates snapname against the pve-configid format (max 40 chars); reject
 # bad names here so the user gets a readable message instead of a 400 from PVE.
