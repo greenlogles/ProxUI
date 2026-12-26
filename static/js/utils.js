@@ -259,3 +259,28 @@ async function checkWatchedTasks() {
   watchTimer = null;
   resumeTaskWatch();
 }
+
+// Runs a power action in place: no reload, and the outcome arrives as a toast.
+export async function powerAction(url) {
+  try {
+    const result = await apiJson(url, { method: 'POST', headers: { Accept: 'application/json' } });
+    notify(result.message || 'Requested', 'info');
+    if (result.task) watchTask(result.task.upid, result.task.label);
+    return true;
+  } catch (e) {
+    notify(e.message, 'error', 15000);
+    return false;
+  }
+}
+
+// Forms marked data-power are sent this way. The form still works as a plain
+// POST if this script never loads.
+document.addEventListener('submit', async (event) => {
+  const form = event.target.closest('form[data-power]');
+  if (!form || event.defaultPrevented) return;
+  event.preventDefault();
+  const button = form.querySelector('[type=submit]');
+  if (button) button.disabled = true;
+  await powerAction(form.getAttribute('action'));
+  if (button) button.disabled = false;
+});

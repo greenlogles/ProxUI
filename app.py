@@ -29,6 +29,7 @@ from flask import (
     Response,
     abort,
     flash,
+    get_flashed_messages,
     jsonify,
     redirect,
     render_template,
@@ -2989,6 +2990,23 @@ def api_task_status(upid):
     )
 
 
+def _action_response(node, vmid):
+    """Answer a power action: JSON for in-page requests, else back to the guest."""
+    if request.accept_mimetypes.best != "application/json":
+        return redirect(url_for("vm_detail", node=node, vmid=vmid))
+
+    # The action reports through flash(); turn that into the response.
+    result = {"success": True}
+    for category, message in get_flashed_messages(with_categories=True):
+        if category == "watch":
+            result["task"] = json.loads(message)
+        elif category == "info":
+            result["message"] = message
+        else:
+            return jsonify({"error": message}), 400
+    return jsonify(result)
+
+
 @app.route("/vm/<node>/<vmid>/<action>", methods=["POST"])
 def vm_action(node, vmid, action):
     """Perform action on VM"""
@@ -3051,7 +3069,7 @@ def vm_action(node, vmid, action):
                             "Migration already in progress. Please wait for current migration to complete.",
                             "warning",
                         )
-                        return redirect(url_for("vm_detail", node=node, vmid=vmid))
+                        return _action_response(node, vmid)
             except Exception as e:
                 print(f"Error checking migration status: {e}")
 
@@ -3081,7 +3099,7 @@ def vm_action(node, vmid, action):
     except Exception as e:
         flash(f"Error performing action: {e}", "error")
 
-    return redirect(url_for("vm_detail", node=node, vmid=vmid))
+    return _action_response(node, vmid)
 
 
 @app.route("/tasks")
