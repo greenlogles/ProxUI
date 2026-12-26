@@ -64,15 +64,23 @@
                 <i class="bi bi-stop-fill"></i> Stop
             </button>
         </form>
-        {# Containers have no hard reset in the PVE API, only reboot. #}
-        {% set restart_action = 'reboot' if vm_type == 'lxc' else 'reset' %}
-        <form method="POST" action="{{ url_for('vm_action', node=node, vmid=vmid, action=restart_action) }}"
+        <form method="POST" action="{{ url_for('vm_action', node=node, vmid=vmid, action='reboot') }}"
               class="d-inline {{ 'd-none' if (status.status == 'stopped' or status.lock) else '' }}"
               :class="{ 'd-none': isStopped || busy }">
-            <button type="submit" class="btn-x" onclick="return confirm('{{ 'Reboot container' if vm_type == 'lxc' else 'Reset VM' }}?')">
-                <i class="bi bi-arrow-clockwise"></i> {{ restart_action|title }}
+            <button type="submit" class="btn-x" onclick="return confirm('Reboot {{ 'container' if vm_type == 'lxc' else 'VM' }}?')">
+                <i class="bi bi-arrow-repeat"></i> Reboot
             </button>
         </form>
+        {# Containers have no hard reset in the PVE API. #}
+        {% if vm_type == 'qemu' %}
+        <form method="POST" action="{{ url_for('vm_action', node=node, vmid=vmid, action='reset') }}"
+              class="d-inline {{ 'd-none' if (status.status == 'stopped' or status.lock) else '' }}"
+              :class="{ 'd-none': isStopped || busy }">
+            <button type="submit" class="btn-x" onclick="return confirm('Hard reset VM? Unsaved data in the guest is lost.')">
+                <i class="bi bi-arrow-clockwise"></i> Reset
+            </button>
+        </form>
+        {% endif %}
 
 {% if vm_type == 'lxc' %}
         {# A container's VNC console is the same shell drawn as a bitmap, so the
