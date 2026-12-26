@@ -1,23 +1,24 @@
 {% extends "base.html" %}
 
-{% block title %}Clone VM {{ config.name or vmid }} - Proxmox Manager{% endblock %}
+{% block title %}Clone {{ 'VM' if vm_type == 'qemu' else 'Container' }} {{ config.name or config.hostname or vmid }} - Proxmox Manager{% endblock %}
 
 {% block content %}
+{% set kind = 'VM' if vm_type == 'qemu' else 'Container' %}
 <div class="d-flex justify-content-between align-items-center flex-wrap gap-3 mb-3">
     <div>
-        <div class="sec-title"><i class="bi bi-files"></i> Clone VM {{ config.name or vmid }}</div>
+        <div class="sec-title"><i class="bi bi-files"></i> Clone {{ kind }} {{ config.name or config.hostname or vmid }}</div>
     </div>
     <div class="d-flex align-items-center gap-2">
         <span class="pill {{ 'run' if vm.status == 'running' else 'stop' if vm.status == 'stopped' else 'maint' }}">
             <span class="d"></span>{{ vm.status }}
         </span>
         <a href="{{ url_for('vm_detail', node=node, vmid=vmid) }}" class="btn-x">
-            <i class="bi bi-arrow-left"></i> Back to VM
+            <i class="bi bi-arrow-left"></i> Back to {{ kind }}
         </a>
     </div>
 </div>
 
-<div x-data="vmClone('{{ node }}', '{{ vmid }}')">
+<div x-data="vmClone('{{ node }}', '{{ vmid }}', '{{ vm_type }}')">
 <div class="row g-3 justify-content-center">
     <div class="col-12 col-xl-8">
         <div class="card-x">
@@ -25,9 +26,9 @@
             <div class="cx-body">
                 <!-- Source VM Info -->
                 <div class="mb-4">
-                    <div class="sub-h" style="margin-top:0"><i class="bi bi-pc-display"></i> Source VM</div>
+                    <div class="sub-h" style="margin-top:0"><i class="bi bi-pc-display"></i> Source {{ kind }}</div>
                     <div class="kv"><span class="k">ID</span><span class="v">{{ vmid }}</span></div>
-                    <div class="kv"><span class="k">Name</span><span class="v">{{ config.name or 'Unnamed' }}</span></div>
+                    <div class="kv"><span class="k">Name</span><span class="v">{{ config.name or config.hostname or 'Unnamed' }}</span></div>
                     <div class="kv"><span class="k">Node</span><span class="v">{{ node }}</span></div>
                     <div class="kv"><span class="k">Memory</span><span class="v">
                         {% if config.memory %}
@@ -49,14 +50,14 @@
                         <div class="sub-h" style="margin-top:0"><i class="bi bi-gear"></i> Clone Settings</div>
 
                         <div class="field">
-                            <label for="clone_name">New VM Name <span style="color:var(--danger)">*</span></label>
+                            <label for="clone_name">New {{ kind }} Name <span style="color:var(--danger)">*</span></label>
                             <input type="text" class="inp" id="clone_name" name="clone_name"
                                    x-model="cloneName"
-                                   placeholder="Enter name for the cloned VM" required>
+                                   placeholder="Enter name for the clone" required>
                         </div>
 
                         <div class="field">
-                            <label for="clone_vmid">New VM ID <span style="color:var(--danger)">*</span></label>
+                            <label for="clone_vmid">New {{ kind }} ID <span style="color:var(--danger)">*</span></label>
                             <input type="number" class="inp" id="clone_vmid" name="clone_vmid"
                                    min="100" max="999999999"
                                    placeholder="Auto-generate"
@@ -80,7 +81,7 @@
                                 </option>
                                 {% endfor %}
                             </select>
-                            <div class="hint">Node where the cloned VM will be created</div>
+                            <div class="hint">Node where the clone will be created (other nodes need shared storage)</div>
                         </div>
                     </div>
 
@@ -94,10 +95,19 @@
                             <label class="form-check-label" for="clone_full">
                                 <strong>Full Clone</strong>
                             </label>
-                            <div class="hint">Creates a complete independent copy of the VM (recommended)</div>
+                            <div class="hint">Creates a complete independent copy (recommended)</div>
                         </div>
 
-                        <div class="field">
+                        {% if config.template %}
+                        <div class="form-check mb-2">
+                            <input class="form-check-input" type="radio" name="clone_type" id="clone_linked"
+                                   value="linked" x-model="cloneType">
+                            <label class="form-check-label" for="clone_linked"><strong>Linked Clone</strong></label>
+                            <div class="hint">Fast and small, but depends on the template and stays on its storage</div>
+                        </div>
+                        {% endif %}
+
+                        <div class="field" x-show="cloneType === 'full'">
                             <label for="target_storage">Target Storage</label>
                             <select class="inp" id="target_storage" name="target_storage"
                                     x-model="targetStorage">
@@ -123,7 +133,7 @@
                                       x-model="description"></textarea>
                         </div>
 
-                        <div class="field mb-0">
+                        <div class="field mb-0" x-show="vmType === 'qemu'">
                             <div class="form-check">
                                 <input class="form-check-input" type="checkbox" id="clone_agent"
                                        x-model="agentEnabled">
@@ -144,7 +154,7 @@
                         </button>
                         <button type="submit" class="btn-x primary" :disabled="submitting">
                             <span x-show="submitting" class="spinner-border spinner-border-sm" role="status"></span>
-                            <i class="bi bi-files" x-show="!submitting"></i> Clone VM
+                            <i class="bi bi-files" x-show="!submitting"></i> Clone {{ kind }}
                         </button>
                     </div>
                 </form>
@@ -157,10 +167,10 @@
             <div class="cx-head"><i class="bi bi-clipboard-check" style="color:var(--accent)"></i><span class="cx-title">Summary</span></div>
             <div class="cx-body">
                 <div class="summary-row"><span class="k">Name</span><span class="v" x-text="cloneName || '—'"></span></div>
-                <div class="summary-row"><span class="k">VM ID</span><span class="v mono" x-text="cloneVmid || '—'"></span></div>
+                <div class="summary-row"><span class="k">ID</span><span class="v mono" x-text="cloneVmid || '—'"></span></div>
                 <div class="summary-row"><span class="k">Target node</span><span class="v" x-text="targetNode"></span></div>
-                <div class="summary-row"><span class="k">Storage</span><span class="v" x-text="targetStorage || 'Same as source'"></span></div>
-                <div class="summary-row"><span class="k">Clone type</span><span class="v" x-text="cloneType === 'full' ? 'Full clone' : cloneType"></span></div>
+                <div class="summary-row"><span class="k">Storage</span><span class="v" x-text="(cloneType === 'full' && targetStorage) || 'Same as source'"></span></div>
+                <div class="summary-row"><span class="k">Clone type</span><span class="v" x-text="cloneType === 'full' ? 'Full clone' : 'Linked clone'"></span></div>
             </div>
         </div>
     </div>
@@ -173,7 +183,7 @@
      x-cloak>
     <div class="card-x p-4 text-center">
         <div class="spinner-border text-primary mb-2" role="status"></div>
-        <div>Cloning VM...</div>
+        <div>Cloning...</div>
     </div>
 </div>
 </div>{# end x-data="vmClone" #}
@@ -183,9 +193,9 @@
 <script type="module">
   import * as ProxUtils from "{{ url_for('static', filename='js/utils.js') }}";
 
-  function vmClone(node, vmid) {
+  function vmClone(node, vmid, vmType) {
     return {
-      node, vmid,
+      node, vmid, vmType,
       cloneName: '',
       cloneVmid: '',
       targetNode: node,
@@ -276,7 +286,7 @@
       async loadStorages() {
         this.storages = [];
         try {
-          const data = await ProxUtils.apiJson(`/api/node/${this.targetNode}/storages?vm_type=qemu`);
+          const data = await ProxUtils.apiJson(`/api/node/${this.targetNode}/storages?vm_type=${this.vmType}`);
           if (!data.error && Array.isArray(data)) this.storages = data;
         } catch {
           // keep empty list
@@ -284,8 +294,8 @@
       },
 
       async submit() {
-        if (!this.cloneName) { ProxUtils.notify('Please enter a name for the cloned VM', 'warning'); return; }
-        if (!this.cloneVmid) { ProxUtils.notify('Please enter a VM ID', 'warning'); return; }
+        if (!this.cloneName) { ProxUtils.notify('Please enter a name for the clone', 'warning'); return; }
+        if (!this.cloneVmid) { ProxUtils.notify('Please enter an ID', 'warning'); return; }
         this.submitting = true;
         try {
           const result = await ProxUtils.apiJson(`/api/vm/${this.node}/${this.vmid}/clone`, {
@@ -302,13 +312,13 @@
             }),
           });
           if (result.success) {
-            ProxUtils.notify(`VM cloned successfully! New VM ID: ${this.cloneVmid}`, 'success');
+            ProxUtils.notify(`Clone started. New ID: ${this.cloneVmid}`, 'success');
             setTimeout(() => { window.location.href = `/vm/${this.targetNode}/${this.cloneVmid}`; }, 2000);
           } else {
-            ProxUtils.notify(result.error || 'Failed to clone VM', 'error');
+            ProxUtils.notify(result.error || 'Failed to clone', 'error');
           }
         } catch (e) {
-          ProxUtils.notify('Network error while cloning VM: ' + e.message, 'error');
+          ProxUtils.notify('Error while cloning: ' + e.message, 'error');
         } finally {
           this.submitting = false;
         }

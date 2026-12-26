@@ -37,14 +37,12 @@
     <div class="d-flex flex-wrap gap-2">
 {% if config.template %}
         {# Proxmox refuses to start a template; cloning is what it's for.
-           The clone page is QEMU-only, so LXC templates get no button. #}
-        {% if vm_type == 'qemu' %}
+           #}
         <a href="{{ url_for('vm_clone', node=node, vmid=vmid) }}"
            class="btn-x primary {{ 'd-none' if status.lock else '' }}"
            :class="{ 'd-none': busy }" style="text-decoration:none">
             <i class="bi bi-files"></i> Clone
         </a>
-        {% endif %}
 {% else %}
         <form method="POST" action="{{ url_for('vm_action', node=node, vmid=vmid, action='start') }}"
               class="d-inline {{ '' if (status.status == 'stopped' and not status.lock) else 'd-none' }}"
@@ -191,6 +189,18 @@
                 {% if migration_info %}disabled title="Migration in progress"{% endif %}>
             <i class="bi bi-arrows-move"></i> Migrate
         </button>
+
+        {% if not config.template %}
+        {# PVE only clones a running container from a snapshot, so ask for a stop. #}
+        {% set clone_blocked = status.lock or (vm_type == 'lxc' and status.status != 'stopped') %}
+        <a href="{{ url_for('vm_clone', node=node, vmid=vmid) }}"
+           class="btn-x {{ 'disabled' if clone_blocked else '' }}"
+           :class="{ 'disabled': busy{{ ' || !isStopped' if vm_type == 'lxc' else '' }} }"
+           {% if vm_type == 'lxc' %}:title="isStopped ? '' : 'Stop the container to clone it'"{% endif %}
+           style="text-decoration:none">
+            <i class="bi bi-files"></i> Clone
+        </a>
+        {% endif %}
 
         <!-- Backup -->
         <button type="button" class="btn-x" @click="openDialog()"
