@@ -4361,6 +4361,141 @@ def api_cluster_ha_rule(rule):
     return jsonify({"success": True, "message": f"HA rule {rule} updated."})
 
 
+MAPPING_ID = re.compile(r"[A-Za-z][A-Za-z0-9_-]+")
+
+
+def _device_ids(vendor, device):
+    """PVE reports PCI IDs as 0x8086 but expects 8086 in mappings."""
+    return ":".join(str(v or "").removeprefix("0x") for v in (vendor, device))
+
+
+def _mappable_devices(proxmox, node):
+    """Host devices as {kind: {key: {label, entry}}}; entry is PVE's map syntax."""
+    pci = {}
+    for d in proxmox.nodes(node).hardware.pci.get():
+        entry = {"id": _device_ids(d.get("vendor"), d.get("device"))}
+        group = d.get("iommugroup")
+        grouped = group is not None and int(group) >= 0
+        if grouped:
+            entry["iommugroup"] = group
+        entry.update(node=node, path=d["id"])
+        if d.get("subsystem_vendor") and d.get("subsystem_device"):
+            entry["subsystem-id"] = _device_ids(
+                d["subsystem_vendor"], d["subsystem_device"]
+            )
+        name = " ".join(filter(None, [d.get("vendor_name"), d.get("device_name")]))
+        suffix = f" (IOMMU group {group})" if grouped else ""
+        pci[d["id"]] = {"label": f"{d['id']} {name}{suffix}", "entry": entry}
+
+    usb = {}
+    for d in proxmox.nodes(node).hardware.usb.get():
+        # Class 9 is a hub, which cannot be passed through.
+        if str(d.get("class")) == "9":
+            continue
+        ident = _device_ids(d.get("vendid"), d.get("prodid"))
+        name = " ".join(filter(None, [d.get("manufacturer"), d.get("product")]))
+        usb[ident] = {
+            "label": f"{ident} {name}".strip(),
+            "entry": {"id": ident, "node": node},
+        }
+    return {"pci": pci, "usb": usb}
+
+
+@app.route("/api/node/<node>/mappable-devices")
+def api_node_mappable_devices(node):
+    """PCI and USB devices of a node that a resource mapping can point at."""
+    proxmox = get_proxmox_connection(node, auto_renew=True)
+    if not proxmox:
+        return jsonify({"error": "Node not found"}), 404
+    try:
+        devices = _mappable_devices(proxmox, node)
+    except Exception as e:
+        return _proxmox_error_response(e)
+    return jsonify(
+        {
+            kind: [{"key": k, "label": found[k]["label"]} for k in sorted(found)]
+            for kind, found in devices.items()
+        }
+    )
+
+
+@app.route("/api/cluster/mappings", methods=["GET", "POST", "DELETE"])
+def api_cluster_mappings():
+    """List resource mappings, or add/remove one node's device in a mapping."""
+    proxmox = _any_live_connection()
+    if not proxmox:
+        return jsonify({"error": "No live connection"}), 503
+
+    if request.method == "GET":
+        entries = []
+        try:
+            for kind in ("pci", "usb"):
+                for mapping in getattr(proxmox.cluster.mapping, kind).get():
+                    for raw in mapping.get("map") or []:
+                        fields = dict(
+                            part.split("=", 1) for part in raw.split(",") if "=" in part
+                        )
+                        entries.append(
+                            {
+                                "kind": kind,
+                                "mapping": mapping["id"],
+                                "description": mapping.get("description", ""),
+                                "node": fields.get("node"),
+                                "id": fields.get("id"),
+                                "path": fields.get("path"),
+                                "raw": raw,
+                            }
+                        )
+        except Exception as e:
+            return _proxmox_error_response(e)
+        entries.sort(key=lambda e: (e["mapping"], e["node"] or ""))
+        nodes = sorted(
+            {n["name"] for n in cluster_nodes if n.get("status") == "online"}
+        )
+        return jsonify({"entries": entries, "nodes": nodes})
+
+    data = request.get_json(silent=True) or {}
+    kind, name = data.get("kind"), str(data.get("mapping") or "")
+    if kind not in ("pci", "usb") or not MAPPING_ID.fullmatch(name):
+        return jsonify({"error": "Invalid mapping name or type"}), 400
+    try:
+        endpoint = getattr(proxmox.cluster.mapping, kind)
+        existing = next((m for m in endpoint.get() if m["id"] == name), None)
+        current = list(existing.get("map") or []) if existing else []
+
+        if request.method == "DELETE":
+            if data.get("raw") not in current:
+                return jsonify({"error": "That mapping entry no longer exists"}), 404
+            current.remove(data["raw"])
+            message = f"Device removed from {name}."
+            if not current:
+                endpoint(name).delete()
+                return jsonify({"success": True, "message": f"{name} deleted."})
+        else:
+            node = data.get("node")
+            if node not in {n["name"] for n in cluster_nodes}:
+                return jsonify({"error": "Unknown node"}), 400
+            device = _mappable_devices(proxmox, node)[kind].get(data.get("device"))
+            if not device:
+                return jsonify({"error": "Device not found on that node"}), 404
+            entry = ",".join(f"{k}={v}" for k, v in device["entry"].items())
+            if entry in current:
+                return jsonify({"error": "That device is already mapped"}), 400
+            current.append(entry)
+            message = f"Device added to {name}."
+            if not existing:
+                endpoint.post(id=name, map=current)
+                return jsonify({"success": True, "message": message})
+
+        params = {"map": current}
+        if existing.get("digest"):
+            params["digest"] = existing["digest"]
+        endpoint(name).put(**params)
+    except Exception as e:
+        return _proxmox_error_response(e)
+    return jsonify({"success": True, "message": message})
+
+
 def _dedupe_apt_updates(raw):
     """Collapse Proxmox's apt/update entries to one per package name.
 
