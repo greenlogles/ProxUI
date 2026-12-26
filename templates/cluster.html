@@ -61,4 +61,17 @@
     </div>
     {% endfor %}
 </div>
+
+{% include "_ha_overview.html" %}
+{% endblock %}
+
+{% block scripts %}
+<script type="module">
+  import { haOverview } from "{{ url_for('static', filename='js/ha-overview.js') }}";
+  function register() {
+    window.Alpine.data('haOverview', haOverview);
+  }
+  if (window.Alpine) register();
+  else document.addEventListener('alpine:init', register);
+</script>
 {% endblock %}
