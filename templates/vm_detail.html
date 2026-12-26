@@ -810,6 +810,8 @@
 
 {% with fw_scope = 'guest' %}{% include "_firewall_card.html" %}{% endwith %}
 
+{% if not config.template %}{% include "_ha_card.html" %}{% endif %}
+
 <!-- Migration Modal -->
 <div class="modal fade" id="migrateModal" tabindex="-1" x-data="migrateStorages('{{ node }}', '{{ vmid }}', '{{ vm_type }}')">
     <div class="modal-dialog">
@@ -969,6 +971,7 @@
 
 {% block scripts %}
 <script type="module">
+  import { haCard } from "{{ url_for('static', filename='js/ha.js') }}";
 import * as ProxUtils from "{{ url_for('static', filename='js/utils.js') }}";
 import { vmSnapshots } from "{{ url_for('static', filename='js/snapshots.js') }}";
 import { firewallPanel } from "{{ url_for('static', filename='js/firewall.js') }}";
@@ -1350,6 +1353,7 @@ function register() {
   window.Alpine.data('migrateStorages', migrateStorages);
   window.Alpine.data('vmSnapshots', vmSnapshots);
   window.Alpine.data('firewallPanel', firewallPanel);
+  window.Alpine.data('haCard', haCard);
   {% if vm_type == 'lxc' %}
   window.Alpine.data('lxcSummary', lxcSummary);
   {% endif %}
