@@ -53,7 +53,10 @@
             <div class="card-x">
               <div class="cx-head">
                 <i class="bi bi-disc" style="color:var(--accent)"></i><span class="cx-title">ISO Images</span>
-                <button class="btn-x sm primary ms-auto" @click="openDownload(node.name)">
+                <button class="btn-x sm ms-auto" @click="openUpload(node.name, 'iso')">
+                  <i class="bi bi-upload"></i> Upload
+                </button>
+                <button class="btn-x sm primary ms-2" @click="openDownload(node.name)">
                   <i class="bi bi-download"></i> Download from URL
                 </button>
               </div>
@@ -166,7 +169,10 @@
             <div class="card-x">
               <div class="cx-head">
                 <i class="bi bi-box" style="color:var(--accent)"></i><span class="cx-title">Container Templates</span>
-                <button class="btn-x sm primary ms-auto" @click="openLxcImport(node.name)">
+                <button class="btn-x sm ms-auto" @click="openUpload(node.name, 'vztmpl')">
+                  <i class="bi bi-upload"></i> Upload
+                </button>
+                <button class="btn-x sm primary ms-2" @click="openLxcImport(node.name)">
                   <i class="bi bi-download"></i> Import Template
                 </button>
               </div>
@@ -220,6 +226,46 @@
     </template>
   </div><!-- /tab-content -->
 
+
+  <!-- ── Upload Modal ──────────────────────────────────────────────────── -->
+  <div class="modal fade" tabindex="-1" x-ref="uploadModal">
+    <div class="modal-dialog">
+      <div class="modal-content">
+        <div class="modal-header">
+          <h5 class="modal-title"><i class="bi bi-upload"></i> <span x-text="up.content === 'iso' ? 'Upload ISO' : 'Upload Container Template'"></span></h5>
+          <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+        </div>
+        <div class="modal-body">
+          <div class="field">
+            <label>File</label>
+            <input type="file" class="inp" x-ref="uploadFile"
+                   :accept="up.content === 'iso' ? '.iso,.img' : '.gz,.xz,.zst'">
+          </div>
+          <div class="field">
+            <label>Storage</label>
+            <select class="inp" x-model="up.storage">
+              <option value="">Select storage...</option>
+              <template x-for="s in up.storages" :key="s.storage">
+                <option :value="s.storage" x-text="s.storage + ' (' + s.type + ')'"></option>
+              </template>
+            </select>
+          </div>
+          <div x-show="up.busy">
+            <div class="progress" style="height:6px">
+              <div class="progress-bar" :style="'width:' + up.percent + '%'"></div>
+            </div>
+            <div class="hint" x-text="up.percent < 100 ? 'Sending: ' + up.percent + '%. Keep this page open.' : 'Writing to the storage...'"></div>
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn-x" data-bs-dismiss="modal">Close</button>
+          <button type="button" class="btn-x primary" @click="startUpload()" :disabled="up.busy || !up.storage">
+            <i class="bi bi-upload"></i> Upload
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
 
   <!-- ── Download ISO Modal ────────────────────────────────────────────── -->
   <div class="modal fade" tabindex="-1" x-ref="downloadModal">

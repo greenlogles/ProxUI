@@ -5132,6 +5132,104 @@ def api_node_download_iso(node):
         return jsonify({"error": str(e)}), 500
 
 
+# Extensions PVE accepts for each uploadable content type.
+UPLOAD_EXTENSIONS = {
+    "iso": (".iso", ".img"),
+    "vztmpl": (".tar.gz", ".tar.xz", ".tar.zst"),
+}
+
+
+class _MultipartStream:
+    """A multipart/form-data body read from disk on demand.
+
+    proxmoxer only streams uploads with requests_toolbelt installed; without it
+    the file is held in memory and anything over 2 GiB fails. requests streams
+    any object with read() and __len__, which is all this is.
+    """
+
+    def __init__(self, content, filename, fileobj):
+        self.boundary = secrets.token_hex(16)
+        # PVE expects the 'content' field ahead of the file part.
+        head = (
+            f"--{self.boundary}\r\n"
+            'Content-Disposition: form-data; name="content"\r\n\r\n'
+            f"{content}\r\n"
+            f"--{self.boundary}\r\n"
+            'Content-Disposition: form-data; name="filename"; '
+            f'filename="{filename}"\r\n'
+            "Content-Type: application/octet-stream\r\n\r\n"
+        ).encode()
+        tail = f"\r\n--{self.boundary}--\r\n".encode()
+        size = fileobj.seek(0, os.SEEK_END)
+        fileobj.seek(0)
+        self.content_type = f"multipart/form-data; boundary={self.boundary}"
+        self._length = len(head) + size + len(tail)
+        self._parts = [io.BytesIO(head), fileobj, io.BytesIO(tail)]
+
+    def __len__(self):
+        return self._length
+
+    def read(self, size=-1):
+        out = b""
+        while self._parts and (size < 0 or len(out) < size):
+            chunk = self._parts[0].read(-1 if size < 0 else size - len(out))
+            if chunk:
+                out += chunk
+            else:
+                self._parts.pop(0)
+        return out
+
+
+def _upload_to_storage(proxmox, node, storage, body):
+    """POST a multipart body to PVE with the connection's own credentials."""
+    session = proxmox._store["session"]
+    auth = session.auth
+    # Session.request directly: proxmoxer's override only accepts dict bodies.
+    response = requests.Session.request(
+        session,
+        "POST",
+        f"{proxmox._store['base_url']}/nodes/{node}/storage/{storage}/upload",
+        data=body,
+        headers={"Content-Type": body.content_type},
+        auth=auth,
+        cookies=auth.get_cookies(),
+        verify=auth.verify_ssl,
+        timeout=(30, 3600),
+    )
+    if not response.ok:
+        raise RuntimeError(f"{response.status_code} {response.reason}")
+    return response.json().get("data")
+
+
+@app.route("/api/node/<node>/storage/<storage>/upload", methods=["POST"])
+def api_node_upload(node, storage):
+    """Upload an ISO or container template from the browser to a storage."""
+    content = request.form.get("content")
+    upload = request.files.get("file")
+    extensions = UPLOAD_EXTENSIONS.get(content)
+    if not extensions:
+        return jsonify({"error": "Content must be 'iso' or 'vztmpl'"}), 400
+    if not upload or not is_safe_download_filename(upload.filename, extensions):
+        return (
+            jsonify({"error": f"Choose a file ending in {', '.join(extensions)}"}),
+            400,
+        )
+    # Both end up in the request URL.
+    if not all(re.fullmatch(r"[A-Za-z][\w.-]*", part) for part in (node, storage)):
+        return jsonify({"error": "Invalid node or storage name"}), 400
+
+    proxmox = get_proxmox_connection(node, auto_renew=True)
+    if not proxmox:
+        return jsonify({"error": "Node not found"}), 404
+
+    try:
+        body = _MultipartStream(content, upload.filename, upload.stream)
+        task = _upload_to_storage(proxmox, node, storage, body)
+        return jsonify({"success": True, "task": task})
+    except Exception as e:
+        return jsonify({"error": f"Upload failed: {e}"}), 500
+
+
 @app.route("/api/node/<node>/iso/<path:volid>", methods=["DELETE"])
 def api_delete_iso(node, volid):
     """API endpoint to delete an ISO image"""

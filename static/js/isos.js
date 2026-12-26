@@ -7,6 +7,7 @@ export function isosManager() {
     perNode: {},
 
     // Download ISO modal
+    up: { node: '', content: 'iso', storage: '', storages: [], percent: 0, busy: false },
     dl: {
       node: '', url: '', filename: '', storage: '', storages: [],
       loadingStorages: false, busy: false,
@@ -240,6 +241,52 @@ export function isosManager() {
           status.msg = msg; status.valid = false;
         }
       } catch { status.checking = false; status.msg = ''; status.valid = null; }
+    },
+
+    // ── Upload modal ──────────────────────────────────────────────────────────
+
+    async openUpload(node, content) {
+      // A running upload keeps its own state; just show it again.
+      if (!this.up.busy) {
+        Object.assign(this.up, { node, content, storage: '', storages: [], percent: 0 });
+        this.$refs.uploadFile.value = '';
+      }
+      bootstrap.Modal.getOrCreateInstance(this.$refs.uploadModal).show();
+      if (this.up.busy) return;
+      try {
+        const route = content === 'iso' ? 'iso-storages' : 'lxc-storages';
+        const storages = await window.ProxUtils.apiJson(`/api/node/${node}/${route}`);
+        this.up.storages = Array.isArray(storages) ? storages : [];
+        if (!this.up.storages.length) window.ProxUtils.notify('No storage accepts this content', 'warning');
+      } catch (e) { window.ProxUtils.notify('Error: ' + e.message, 'error'); }
+    },
+
+    startUpload() {
+      const file = this.$refs.uploadFile.files[0];
+      if (!file) { window.ProxUtils.notify('Choose a file', 'warning'); return; }
+      const { node, content, storage } = this.up;
+      const body = new FormData();
+      body.append('content', content);
+      body.append('file', file);
+      // XMLHttpRequest because fetch reports no upload progress.
+      const xhr = new XMLHttpRequest();
+      xhr.open('POST', `/api/node/${node}/storage/${storage}/upload`);
+      xhr.setRequestHeader('X-CSRF-Token', window.PROXUI_CSRF_TOKEN);
+      xhr.upload.onprogress = (e) => { this.up.percent = Math.round((e.loaded / e.total) * 100); };
+      xhr.onloadend = () => {
+        this.up.busy = false;
+        let result = {};
+        try { result = JSON.parse(xhr.responseText); } catch {}
+        if (!result.success) {
+          window.ProxUtils.notify(result.error || `Upload failed (HTTP ${xhr.status})`, 'error');
+          return;
+        }
+        window.ProxUtils.notify(`${file.name} uploaded`, 'success');
+        bootstrap.Modal.getOrCreateInstance(this.$refs.uploadModal).hide();
+        setTimeout(() => (content === 'iso' ? this.loadIsos(node) : this.loadTemplates(node)), 2000);
+      };
+      this.up.busy = true;
+      xhr.send(body);
     },
 
     // ── Download ISO modal ────────────────────────────────────────────────────
