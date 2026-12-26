@@ -3192,12 +3192,13 @@ def create_vm():
             elif vm_type == "lxc":
                 # Create container
                 ostemplate = request.form.get("ostemplate")
-                if not ostemplate and creation_method != "blank":
+                if not ostemplate:
                     flash("OS Template must be selected", "error")
                     return redirect(url_for("create_vm"))
 
                 params = {
                     "vmid": vmid,
+                    "ostemplate": ostemplate,
                     "hostname": name,
                     "memory": int(request.form.get("memory", 512)),
                     "cores": int(request.form.get("cores", 1)),
@@ -3207,10 +3208,6 @@ def create_vm():
                 # Add storage
                 if storage:
                     params["rootfs"] = f"{storage}:{disk_size}"
-
-                # Add template if specified
-                if ostemplate:
-                    params["ostemplate"] = ostemplate
 
                 # Create the container
                 proxmox.nodes(node).lxc.create(**params)
