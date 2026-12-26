@@ -41,10 +41,36 @@
             </select>
         </div>
     </div>
+    <div class="cx-head flex-wrap gap-2" x-show="picked.length">
+        <span class="cx-title" x-text="picked.length + ' selected'"></span>
+        <button type="button" class="btn-x sm" @click="bulk('start')" :disabled="bulkBusy"><i class="bi bi-play-fill"></i> Start</button>
+        <button type="button" class="btn-x sm" @click="bulk('shutdown')" :disabled="bulkBusy"><i class="bi bi-power"></i> Shutdown</button>
+        <button type="button" class="btn-x sm" @click="bulk('stop')" :disabled="bulkBusy"><i class="bi bi-stop-fill"></i> Stop</button>
+        {% if online_nodes|length > 1 %}
+        <span class="d-inline-flex gap-1">
+            <select class="inp" style="width:auto" x-model="migrateTarget" aria-label="Migrate to">
+                <option value="">Migrate to…</option>
+                {% for n in online_nodes %}<option value="{{ n }}">{{ n }}</option>{% endfor %}
+            </select>
+            <button type="button" class="btn-x sm" @click="bulk('migrate')" :disabled="bulkBusy || !migrateTarget"><i class="bi bi-arrows-move"></i> Migrate</button>
+        </span>
+        {% endif %}
+        <span class="d-inline-flex gap-1">
+            <select class="inp" style="width:auto" x-model="backupStorage" @focus="loadBackupStorages()" aria-label="Backup to">
+                <option value="">Back up to…</option>
+                <template x-for="s in backupStorages || []" :key="s"><option :value="s" x-text="s"></option></template>
+            </select>
+            <button type="button" class="btn-x sm" @click="bulk('backup')" :disabled="bulkBusy || !backupStorage"><i class="bi bi-lightning-charge"></i> Backup</button>
+        </span>
+        <button type="button" class="btn-x sm ghost ms-auto" @click="selected = []">Clear</button>
+    </div>
     <div class="cx-body flush tbl-scroll">
         <table class="tbl">
             <thead>
                 <tr>
+                    <th style="width:32px">
+                        <input type="checkbox" class="form-check-input" aria-label="Select all" :checked="allPicked" @change="toggleAll()">
+                    </th>
                     <th>Status</th>
                     <th><a href="#" @click.prevent="sortBy('name')">Name <i class="bi bi-arrow-down-up"></i></a></th>
                     <th>Type</th>
@@ -58,6 +84,9 @@
             <tbody>
                 <template x-for="vm in rows" :key="key(vm)">
                 <tr>
+                    <td>
+                        <input type="checkbox" class="form-check-input" x-model="selected" :value="key(vm)" :aria-label="'Select ' + (vm.name || vm.vmid)">
+                    </td>
                     <td>
                         <span class="pill" :class="vm.template ? 'tmpl' : vm.status === 'running' ? 'run' : vm.status === 'stopped' ? 'stop' : 'maint'">
                             <span class="d"></span><span x-text="vm.template ? 'Template' : cap(vm.status)"></span>

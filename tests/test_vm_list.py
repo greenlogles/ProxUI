@@ -47,6 +47,18 @@ class TestVmIps(unittest.TestCase):
         self.assertEqual(self.ips(), [])
         vm.agent.get.assert_not_called()
 
+    def test_backup_storages(self):
+        self.proxmox.cluster.status.get.return_value = [
+            {"type": "node", "name": "node1"}
+        ]
+        self.proxmox.nodes.return_value.storage.get.return_value = [
+            {"storage": "nas", "content": "backup", "active": 1},
+            {"storage": "local-lvm", "content": "images", "active": 1},
+        ]
+        with patch("app._any_proxmox", return_value=self.proxmox):
+            storages = self.client.get("/api/backups/storages").get_json()
+        self.assertEqual([s["storage"] for s in storages], ["nas"])
+
 
 if __name__ == "__main__":
     unittest.main()

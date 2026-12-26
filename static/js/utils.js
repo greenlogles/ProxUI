@@ -209,15 +209,22 @@ export function formatDateTime(unixSeconds) {
 export function notify(message, type = 'info', ms = 5000) {
   const cls = type === 'error' ? 'danger' : type;
   const el = document.createElement('div');
-  el.className = `alert alert-${cls} alert-dismissible fade show position-fixed`;
-  el.style.cssText = 'top:20px;right:20px;z-index:10000;min-width:300px;';
+  el.className = `alert alert-${cls} alert-dismissible fade show mb-0`;
   el.textContent = message;
   const btn = document.createElement('button');
   btn.type = 'button';
   btn.className = 'btn-close';
   btn.setAttribute('data-bs-dismiss', 'alert');
   el.appendChild(btn);
-  document.body.appendChild(el);
+  let stack = document.getElementById('toastStack');
+  if (!stack) {
+    stack = document.createElement('div');
+    stack.id = 'toastStack';
+    stack.className = 'position-fixed d-flex flex-column gap-2';
+    stack.style.cssText = 'top:20px;right:20px;z-index:10000;min-width:300px;max-height:90vh;overflow-y:auto;';
+    document.body.appendChild(stack);
+  }
+  stack.appendChild(el);
   setTimeout(() => el.remove(), ms);
 }
 
@@ -261,9 +268,9 @@ async function checkWatchedTasks() {
 }
 
 // Runs a power action in place: no reload, and the outcome arrives as a toast.
-export async function powerAction(url) {
+export async function powerAction(url, body) {
   try {
-    const result = await apiJson(url, { method: 'POST', headers: { Accept: 'application/json' } });
+    const result = await apiJson(url, { method: 'POST', headers: { Accept: 'application/json' }, body });
     notify(result.message || 'Requested', 'info');
     if (result.task) watchTask(result.task.upid, result.task.label);
     return true;
