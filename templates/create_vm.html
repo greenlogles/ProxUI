@@ -37,7 +37,8 @@
                     </div>
 
                     <!-- Creation Method -->
-                    <div class="field">
+                    <!-- Containers are always built from an OS template. -->
+                    <div class="field" x-show="vmType === 'qemu'">
                         <label for="creation_method">Creation Method</label>
                         <select class="inp" id="creation_method" name="creation_method"
                                 x-model="creationMethod" @change="onMethodChange()">
@@ -47,7 +48,7 @@
                     </div>
 
                     <!-- Template Selection -->
-                    <div class="field" x-show="creationMethod === 'template'">
+                    <div class="field" x-show="vmType === 'qemu' && creationMethod === 'template'">
                         <label for="template">Template</label>
                         <select class="inp" id="template" name="template" x-model="selectedTemplate">
                             <option value="">Select template...</option>
@@ -80,7 +81,8 @@
                             <div class="field">
                                 <label for="cores">CPU Cores</label>
                                 <input type="number" class="inp" id="cores" name="cores"
-                                       min="1" max="128" value="2" required>
+                                       min="1" max="128" x-model="cores" :required="!isClone"
+                                       :placeholder="isClone ? 'Keep template' : ''">
                             </div>
                         </div>
 
@@ -88,7 +90,8 @@
                             <div class="field">
                                 <label for="memory">Memory (MB)</label>
                                 <input type="number" class="inp" id="memory" name="memory"
-                                       min="512" max="524288" value="2048" step="512" required>
+                                       min="512" max="524288" x-model="memory" step="512" :required="!isClone"
+                                       :placeholder="isClone ? 'Keep template' : ''">
                             </div>
                         </div>
 
@@ -96,7 +99,8 @@
                             <div class="field">
                                 <label for="sockets">CPU Sockets</label>
                                 <input type="number" class="inp" id="sockets" name="sockets"
-                                       min="1" max="4" value="1" :required="vmType === 'qemu'">
+                                       min="1" max="4" x-model="sockets" :required="vmType === 'qemu' && !isClone"
+                                       :placeholder="isClone ? 'Keep template' : ''">
                             </div>
                         </div>
                     </div>
@@ -104,9 +108,9 @@
                     <!-- Storage -->
                     <div class="field">
                         <label for="storage">Storage</label>
-                        <select class="inp" id="storage" name="storage" required
+                        <select class="inp" id="storage" name="storage" :required="!isClone"
                                 x-model="selectedStorage">
-                            <option value="">Select storage...</option>
+                            <option value="" x-text="isClone ? 'Same as template' : 'Select storage...'"></option>
                             <template x-for="s in storages" :key="s.value">
                                 <option :value="s.value" x-text="s.label"></option>
                             </template>
@@ -116,22 +120,46 @@
                     <div class="field">
                         <label for="disk_size">Disk Size (GB)</label>
                         <input type="number" class="inp" id="disk_size" name="disk_size"
-                               min="1" max="2048" value="20" required>
+                               min="1" max="2048" x-model="diskSize" :required="!isClone"
+                               :placeholder="isClone ? 'Keep template' : ''">
+                        <div class="hint" x-show="isClone">Disks can only grow; a smaller size is ignored.</div>
                     </div>
 
                     <!-- Network -->
                     <div class="field">
                         <label for="bridge">Network Bridge</label>
                         <select class="inp" id="bridge" name="bridge" x-model="selectedBridge">
-                            <option value="">Select network bridge...</option>
+                            <option value="" x-text="isClone ? 'Keep template' : 'Select network bridge...'"></option>
                             <template x-for="b in bridges" :key="b.value">
                                 <option :value="b.value" x-text="b.label"></option>
                             </template>
                         </select>
                     </div>
 
-                    <!-- VM-specific: ISO -->
+                    <div class="field">
+                        <label for="vlan">VLAN Tag (Optional)</label>
+                        <input type="number" class="inp" id="vlan" name="vlan" min="1" max="4094"
+                               :placeholder="isClone ? 'Keep template' : 'Untagged'">
+                    </div>
+
                     <div class="field" x-show="vmType === 'qemu'">
+                        <label for="cpu_type">CPU Type</label>
+                        <select class="inp" id="cpu_type" name="cpu_type">
+                            <option value="" x-text="isClone ? 'Keep template' : 'host (default)'"></option>
+                            <!-- Blank already means host for a new VM. -->
+                            <template x-if="isClone"><option value="host">host</option></template>
+                            {% for cpu in cpu_types if cpu != 'host' %}
+                            <option value="{{ cpu }}">{{ cpu }}</option>
+                            {% endfor %}
+                        </select>
+                        <div class="hint">
+                            <code>host</code> is fastest, but live migration then needs identical CPUs.
+                            Choose an <code>x86-64</code> model for mixed hardware.
+                        </div>
+                    </div>
+
+                    <!-- VM-specific: ISO -->
+                    <div class="field" x-show="vmType === 'qemu' && !isClone">
                         <label for="iso">ISO Image (Optional)</label>
                         <select class="inp" id="iso" name="iso" x-model="selectedIso">
                             <option value="">No ISO (blank VM)</option>
@@ -179,12 +207,43 @@
                     <!-- Container-specific: OS Template -->
                     <div class="field" x-show="vmType === 'lxc'">
                         <label for="ostemplate">OS Template</label>
-                        <select class="inp" id="ostemplate" name="ostemplate" x-model="selectedOsTemplate">
+                        <select class="inp" id="ostemplate" name="ostemplate" x-model="selectedOsTemplate"
+                                :required="vmType === 'lxc'">
                             <option value="">Select OS template...</option>
                             <template x-for="t in osTemplates" :key="t.value">
                                 <option :value="t.value" x-text="t.label"></option>
                             </template>
                         </select>
+                    </div>
+
+                    <!-- Container-specific: login and runtime options -->
+                    <div x-show="vmType === 'lxc'">
+                        <div class="field">
+                            <label for="password">Root Password</label>
+                            <input type="password" class="inp" id="password" name="password"
+                                   autocomplete="new-password" x-model="password"
+                                   :minlength="vmType === 'lxc' ? 5 : null">
+                        </div>
+                        <div class="field">
+                            <label for="ssh_public_keys">SSH Public Keys</label>
+                            <textarea class="inp" id="ssh_public_keys" name="ssh_public_keys" rows="2"
+                                      x-model="sshKeys" placeholder="ssh-ed25519 AAAA..."></textarea>
+                            <div class="hint">One key per line.</div>
+                        </div>
+                        <div class="callout warn mb-3" x-show="!password && !sshKeys.trim()">
+                            <i class="bi bi-exclamation-triangle"></i>
+                            Without a password or SSH key you will not be able to log in to this container.
+                        </div>
+                        <div class="form-check">
+                            <input class="form-check-input" type="checkbox" id="unprivileged"
+                                   name="unprivileged" value="1" checked>
+                            <label class="form-check-label" for="unprivileged">Unprivileged container</label>
+                        </div>
+                    </div>
+
+                    <div class="form-check mb-3">
+                        <input class="form-check-input" type="checkbox" id="start" name="start" value="1" x-model="start">
+                        <label class="form-check-label" for="start">Start after creation</label>
                     </div>
 
                     <div class="divider my-4"></div>

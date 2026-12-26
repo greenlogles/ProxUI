@@ -3100,6 +3100,51 @@ def tasks():
     return render_template("tasks.html")
 
 
+# CPU models offered on the Create page; "host" stays the default.
+VM_CPU_TYPES = (
+    "host",
+    "x86-64-v2-AES",
+    "x86-64-v3",
+    "x86-64-v4",
+    "x86-64-v2",
+    "kvm64",
+    "qemu64",
+)
+
+
+def _form_vlan(form):
+    """The VLAN tag from a form: None when blank, ValueError when invalid."""
+    value = (form.get("vlan") or "").strip()
+    if not value:
+        return None
+    if not value.isdigit() or not 1 <= int(value) <= 4094:
+        raise ValueError("VLAN tag must be between 1 and 4094")
+    return int(value)
+
+
+def build_lxc_params(data):
+    """PVE container-create parameters, shared by the Create page and the API."""
+    params = {
+        "vmid": int(data["vmid"]),
+        "ostemplate": data["ostemplate"],
+        "hostname": data["hostname"],
+        "storage": data["storage"],
+        "rootfs": f"{data['storage']}:{data.get('rootfs_size') or 8}",
+        "cores": int(data.get("cores", 1)),
+        "memory": int(data.get("memory", 512)),
+        "swap": int(data.get("swap", 512)),
+        "unprivileged": 1 if data.get("unprivileged", True) else 0,
+        "start": 1 if data.get("start", False) else 0,
+    }
+    if data.get("net0"):
+        params["net0"] = data["net0"]
+    if data.get("password"):
+        params["password"] = data["password"]
+    if data.get("ssh_public_keys"):
+        params["ssh-public-keys"] = data["ssh_public_keys"]
+    return params
+
+
 @app.route("/create", methods=["GET", "POST"])
 def create_vm():
     """Create new VM or container"""
@@ -3121,6 +3166,14 @@ def create_vm():
                 flash("Invalid node selected", "error")
                 return redirect(url_for("create_vm"))
 
+            vlan = _form_vlan(request.form)
+            net_tag = f",tag={vlan}" if vlan else ""
+            cpu_type = request.form.get("cpu_type", "")
+            if cpu_type and cpu_type not in VM_CPU_TYPES:
+                flash(f"Invalid CPU type: {cpu_type}", "error")
+                return redirect(url_for("create_vm"))
+            start = bool(request.form.get("start"))
+
             if creation_method == "template" and vm_type == "qemu":
                 # Clone from VM template
                 template_vmid = request.form.get("template")
@@ -3128,19 +3181,49 @@ def create_vm():
                     flash("Template must be selected", "error")
                     return redirect(url_for("create_vm"))
 
+                # Blank form fields keep the template's value.
+                overrides = {
+                    key: int(request.form[key])
+                    for key in ("cores", "sockets", "memory", "disk_size")
+                    if request.form.get(key)
+                }
+                if request.form.get("bridge"):
+                    overrides["bridge"] = request.form["bridge"]
+                if vlan:
+                    overrides["vlan"] = vlan
+                if cpu_type:
+                    overrides["cpu"] = cpu_type
+                if start:
+                    overrides["start"] = True
+
                 # Clone the VM
+                clone_params = {"newid": vmid, "name": name, "full": 1}
+                if storage:
+                    clone_params["storage"] = storage
                 upid = (
-                    proxmox.nodes(node)
-                    .qemu(template_vmid)
-                    .clone.post(newid=vmid, name=name, full=1)  # Full clone
+                    proxmox.nodes(node).qemu(template_vmid).clone.post(**clone_params)
                 )
                 # Update next-id if incremental VMID is enabled
                 update_cluster_next_id(proxmox, vmid)
-                # Apply the guest-agent toggle after the clone finishes (default
-                # off — clones inherit the template's agent setting).
+
                 agent_enabled = request.form.get("agent") in ("1", "on", "true", "yes")
-                spawn_agent_after_clone(node, node, vmid, upid, agent_enabled)
-                flash(f"VM {name} cloned from template successfully", "success")
+                job_id = job_queue.create_job(
+                    job_type="clone",
+                    description=f"Clone VM {template_vmid} → {vmid} ({name})",
+                    params={
+                        "source_node": node,
+                        "target_node": node,
+                        "target_vmid": vmid,
+                        "agent": agent_enabled,
+                    },
+                )
+                threading.Thread(
+                    target=run_clone_job,
+                    args=(job_id, node, node, vmid, upid, agent_enabled, overrides),
+                    daemon=True,
+                ).start()
+                flash(f"Cloning {name}; progress is shown under Tasks", "success")
+                return redirect(url_for("vms"))
 
             elif vm_type == "qemu":
                 # Create VM from scratch
@@ -3150,8 +3233,8 @@ def create_vm():
                     "memory": int(request.form.get("memory", 512)),
                     "cores": int(request.form.get("cores", 1)),
                     "sockets": int(request.form.get("sockets", 1)),
-                    "cpu": "host",
-                    "net0": f"virtio,bridge={bridge}",
+                    "cpu": cpu_type or "host",
+                    "net0": f"virtio,bridge={bridge}{net_tag}",
                     "boot": "c",
                     "scsihw": "virtio-scsi-pci",
                 }
@@ -3189,6 +3272,9 @@ def create_vm():
                         )
                         params["efidisk0"] = efidisk_spec(storage, secure_boot)
 
+                if start:
+                    params["start"] = 1
+
                 # Create the VM
                 proxmox.nodes(node).qemu.create(**params)
                 # Update next-id if incremental VMID is enabled
@@ -3197,25 +3283,32 @@ def create_vm():
             elif vm_type == "lxc":
                 # Create container
                 ostemplate = request.form.get("ostemplate")
-                if not ostemplate and creation_method != "blank":
+                if not ostemplate:
                     flash("OS Template must be selected", "error")
                     return redirect(url_for("create_vm"))
 
-                params = {
-                    "vmid": vmid,
-                    "hostname": name,
-                    "memory": int(request.form.get("memory", 512)),
-                    "cores": int(request.form.get("cores", 1)),
-                    "net0": f"name=eth0,bridge={bridge},ip=dhcp",
-                }
+                if not storage:
+                    flash("Storage must be selected", "error")
+                    return redirect(url_for("create_vm"))
 
-                # Add storage
-                if storage:
-                    params["rootfs"] = f"{storage}:{disk_size}"
-
-                # Add template if specified
-                if ostemplate:
-                    params["ostemplate"] = ostemplate
+                params = build_lxc_params(
+                    {
+                        "vmid": vmid,
+                        "ostemplate": ostemplate,
+                        "hostname": name,
+                        "storage": storage,
+                        "rootfs_size": disk_size,
+                        "cores": request.form.get("cores", 1),
+                        "memory": request.form.get("memory", 512),
+                        "unprivileged": bool(request.form.get("unprivileged")),
+                        "start": bool(request.form.get("start")),
+                        "net0": f"name=eth0,bridge={bridge},ip=dhcp{net_tag}",
+                        "password": request.form.get("password"),
+                        "ssh_public_keys": request.form.get(
+                            "ssh_public_keys", ""
+                        ).strip(),
+                    }
+                )
 
                 # Create the container
                 proxmox.nodes(node).lxc.create(**params)
@@ -3231,7 +3324,7 @@ def create_vm():
     # Get all online nodes for the form
     nodes = sorted([n["name"] for n in cluster_nodes if n.get("status") == "online"])
 
-    return render_template("create_vm.html", nodes=nodes)
+    return render_template("create_vm.html", nodes=nodes, cpu_types=VM_CPU_TYPES)
 
 
 @app.route("/storages")
@@ -5438,31 +5531,7 @@ def api_create_lxc(node):
         if not vmid:
             vmid = proxmox.cluster.nextid.get()
 
-        # Build container creation parameters
-        params = {
-            "vmid": int(vmid),
-            "ostemplate": ostemplate,
-            "hostname": hostname,
-            "storage": storage,
-            "rootfs": f"{storage}:{data.get('rootfs_size', 8)}",
-            "cores": int(data.get("cores", 1)),
-            "memory": int(data.get("memory", 512)),
-            "swap": int(data.get("swap", 512)),
-            "unprivileged": 1 if data.get("unprivileged", True) else 0,
-            "start": 1 if data.get("start", False) else 0,
-        }
-
-        # Network configuration
-        if data.get("net0"):
-            params["net0"] = data["net0"]
-
-        # Password (optional)
-        if data.get("password"):
-            params["password"] = data["password"]
-
-        # SSH public keys (optional)
-        if data.get("ssh_public_keys"):
-            params["ssh-public-keys"] = data["ssh_public_keys"]
+        params = build_lxc_params({**data, "vmid": vmid})
 
         # Create the container
         task = proxmox.nodes(node).lxc.post(**params)
@@ -8556,6 +8625,48 @@ def wait_for_vm_unlock(proxmox, node, vmid, job_id, timeout=120, poll_interval=2
     }
 
 
+def _boot_disk_key(config):
+    """Key of the disk a guest boots from, or None."""
+    disks = [
+        key
+        for key, value in config.items()
+        if re.match(r"^(scsi|virtio|sata|ide)\d+$", key)
+        and "media=cdrom" not in str(value)
+        and "cloudinit" not in str(value)
+    ]
+    boot = str(config.get("boot", ""))
+    order = boot[len("order=") :].split(";") if boot.startswith("order=") else []
+    for key in order + [config.get("bootdisk")]:
+        if key in disks:
+            return key
+    return min(disks, default=None)
+
+
+def _disk_size_gb(value):
+    """Size in GiB from a disk config string such as 'tank:vm-1-disk-0,size=2252M'."""
+    match = re.search(r"(?:^|,)size=(\d+(?:\.\d+)?)([KMGT]?)", str(value))
+    if not match:
+        return None
+    divisor = {"": 1024**3, "K": 1024**2, "M": 1024, "G": 1, "T": 1 / 1024}
+    return float(match.group(1)) / divisor[match.group(2)]
+
+
+def _clone_override_params(config, overrides):
+    """Config changes that apply the Create form's overrides to a clone."""
+    keys = ("cores", "sockets", "memory", "cpu")
+    params = {k: overrides[k] for k in keys if k in overrides}
+    bridge, vlan = overrides.get("bridge"), overrides.get("vlan")
+    if bridge or vlan:
+        # Keep the model, MAC and options; only change what was asked for.
+        net0 = config.get("net0") or f"virtio,bridge={bridge or 'vmbr0'}"
+        if bridge:
+            net0 = re.sub(r"bridge=[^,]+", f"bridge={bridge}", net0)
+        if vlan:
+            net0 = re.sub(r",tag=\d+", "", net0) + f",tag={vlan}"
+        params["net0"] = net0
+    return params
+
+
 def run_clone_job(
     job_id,
     source_node,
@@ -8563,6 +8674,7 @@ def run_clone_job(
     target_vmid,
     task_upid,
     agent_enabled,
+    overrides=None,
     vm_type="qemu",
 ):
     """Background job tracking a VM clone: wait for the disk clone task (which
@@ -8597,18 +8709,49 @@ def run_clone_job(
             )
             return
 
-        # Configuring phase: apply the guest-agent toggle on the target,
-        # preserving any extra agent options the clone inherited.
-        job_queue.add_step(job_id, "Applying configuration (guest agent)…")
+        # Configuring phase: apply the guest-agent toggle and any overrides on
+        # the target, preserving extra agent options the clone inherited.
+        job_queue.add_step(job_id, "Applying configuration…")
         conn = get_proxmox_connection(target_node, auto_renew=True) or proxmox
+        unlocked = wait_for_vm_unlock(conn, target_node, target_vmid, job_id)
+        if not unlocked["success"]:
+            job_queue.set_failed(job_id, unlocked["error"])
+            return
+        guest = conn.nodes(target_node).qemu(target_vmid)
         try:
-            cfg = conn.nodes(target_node).qemu(target_vmid).config.get()
-            extra = [p for p in str(cfg.get("agent", "")).split(",")[1:] if p.strip()]
+            cfg = guest.config.get()
         except Exception:
-            extra = []
+            # Without the config, overrides would rewrite net0 blindly.
+            if overrides:
+                raise
+            cfg = {}
+        extra = [p for p in str(cfg.get("agent", "")).split(",")[1:] if p.strip()]
         flag = "1" if agent_enabled else "0"
         agent_val = ",".join([flag] + extra) if extra else flag
-        conn.nodes(target_node).qemu(target_vmid).config.put(agent=agent_val)
+        guest.config.put(
+            agent=agent_val, **_clone_override_params(cfg, overrides or {})
+        )
+
+        disk_size = (overrides or {}).get("disk_size")
+        if disk_size:
+            disk = _boot_disk_key(cfg)
+            current = _disk_size_gb(cfg[disk]) if disk else None
+            if not disk:
+                job_queue.add_step(job_id, "No disk found to resize")
+            elif current and disk_size <= current:
+                job_queue.add_step(
+                    job_id, f"Disk {disk} is already {current:g} GB, not resized"
+                )
+            else:
+                job_queue.add_step(job_id, f"Resizing {disk} to {disk_size} GB…")
+                task = guest.resize.put(disk=disk, size=f"{disk_size}G")
+                # Newer PVE runs the resize as a task; starting must wait for it.
+                if isinstance(task, str) and task.startswith("UPID:"):
+                    wait_for_task(conn, target_node, task, job_id)
+
+        if (overrides or {}).get("start"):
+            job_queue.add_step(job_id, "Starting VM…")
+            guest.status.start.post()
 
         job_queue.set_completed(
             job_id, result={"vmid": target_vmid, "node": target_node}
