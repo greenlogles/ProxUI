@@ -4398,6 +4398,204 @@ def cluster():
     return render_template("cluster.html", cluster=cluster_info)
 
 
+HA_RULE_ID = re.compile(r"[A-Za-z][A-Za-z0-9_-]+")
+HA_SID = re.compile(r"(vm|ct):\d+")
+HA_RULE_TYPES = {"node-affinity", "resource-affinity"}
+
+
+def _ha_list(value):
+    """PVE writes lists as "a,b"; accept a list or mapping as well."""
+    if isinstance(value, str):
+        return [v.strip() for v in value.split(",") if v.strip()]
+    return list(value or [])
+
+
+def _ha_rule_view(rule):
+    nodes = []
+    for entry in _ha_list(rule.get("nodes")):
+        name, _, priority = entry.partition(":")
+        nodes.append({"name": name, "priority": priority})
+    errors = rule.get("errors")
+    return {
+        "rule": rule["rule"],
+        "type": rule.get("type"),
+        "affinity": rule.get("affinity", "positive"),
+        "resources": _ha_list(rule.get("resources")),
+        "nodes": nodes,
+        "strict": bool(int(rule.get("strict") or 0)),
+        "disabled": bool(int(rule.get("disable") or 0)),
+        "comment": rule.get("comment", ""),
+        "digest": rule.get("digest"),
+        "errors": str(errors) if errors else "",
+    }
+
+
+@app.route("/api/cluster/ha")
+def api_cluster_ha():
+    """HA status, managed guests and placement rules for the whole cluster."""
+    proxmox = _any_live_connection()
+    if not proxmox:
+        return jsonify({"error": "No live connection"}), 503
+
+    try:
+        entries = proxmox.cluster.ha.status.current.get()
+        configured = proxmox.cluster.ha.resources.get()
+    except Exception as e:
+        return _proxmox_error_response(e)
+
+    warnings = []
+    guests = {}
+    try:
+        for guest in proxmox.cluster.resources.get(type="vm"):
+            kind = "vm" if guest.get("type") == "qemu" else "ct"
+            guests[f"{kind}:{guest['vmid']}"] = guest
+    except Exception as e:
+        warnings.append(f"Cannot read guest names: {e}")
+
+    rules, rules_supported = [], True
+    try:
+        rules = [_ha_rule_view(r) for r in proxmox.cluster.ha.rules.get()]
+    except Exception as e:
+        rules_supported = False
+        warnings.append(f"Cannot read HA rules (they need Proxmox VE 9): {e}")
+
+    live = {e.get("sid"): e for e in entries if e.get("type") == "service"}
+    resources = []
+    for resource in configured:
+        sid = resource["sid"]
+        guest = guests.get(sid, {})
+        resources.append(
+            {
+                "sid": sid,
+                "name": guest.get("name"),
+                "node": guest.get("node") or live.get(sid, {}).get("node"),
+                "requested": resource.get("state", "started"),
+                "state": live.get(sid, {}).get("state"),
+            }
+        )
+    return jsonify(
+        {
+            "status": [
+                {"id": e.get("id"), "status": e.get("status")}
+                for e in entries
+                if e.get("type") != "service"
+            ],
+            "resources": sorted(resources, key=lambda r: r["sid"]),
+            "rules": sorted(rules, key=lambda r: r["rule"]),
+            "rulesSupported": rules_supported,
+            "nodes": sorted({n["name"] for n in cluster_nodes}),
+            "warnings": warnings,
+        }
+    )
+
+
+def _ha_rule_params(data):
+    """Validate a full rule body into (params, error)."""
+    rule_type, affinity = data.get("type"), data.get("affinity")
+    if rule_type not in HA_RULE_TYPES or affinity not in ("positive", "negative"):
+        return None, "Invalid rule type"
+
+    resources = [str(r) for r in data.get("resources") or []]
+    if not all(HA_SID.fullmatch(r) for r in resources):
+        return None, "Invalid guest selection"
+    needed = 1 if rule_type == "node-affinity" else 2
+    if len(set(resources)) < needed:
+        return None, f"Choose at least {needed} guest{'s' if needed > 1 else ''}"
+    params = {
+        "type": rule_type,
+        "affinity": affinity,
+        "resources": ",".join(resources),
+    }
+
+    if rule_type == "node-affinity":
+        known = {n["name"] for n in cluster_nodes}
+        nodes = []
+        for node in data.get("nodes") or []:
+            name, priority = node.get("name"), str(node.get("priority") or "")
+            if name not in known or (priority and not priority.isdigit()):
+                return None, "Invalid node or priority"
+            nodes.append(f"{name}:{priority}" if priority else name)
+        if not nodes:
+            return None, "Choose at least one node"
+        params["nodes"] = ",".join(nodes)
+        params["strict"] = int(bool(data.get("strict")))
+    return params, None
+
+
+@app.route("/api/cluster/ha/rules", methods=["POST"])
+def api_cluster_ha_rule_add():
+    """Create an HA placement rule."""
+    proxmox = _any_live_connection()
+    if not proxmox:
+        return jsonify({"error": "No live connection"}), 503
+
+    data = request.get_json(silent=True) or {}
+    rule = str(data.get("rule") or "")
+    if not HA_RULE_ID.fullmatch(rule):
+        return jsonify({"error": "Invalid rule name"}), 400
+    params, error = _ha_rule_params(data)
+    if error:
+        return jsonify({"error": error}), 400
+    # Positive is the default for node rules, and early PVE 9 releases do not
+    # accept the parameter there.
+    if params["type"] == "node-affinity" and params["affinity"] == "positive":
+        del params["affinity"]
+    if data.get("comment"):
+        params["comment"] = str(data["comment"])
+    try:
+        proxmox.cluster.ha.rules.post(rule=rule, **params)
+    except Exception as e:
+        return _proxmox_error_response(e)
+    return jsonify({"success": True, "message": f"HA rule {rule} created."})
+
+
+@app.route("/api/cluster/ha/rules/<rule>", methods=["PUT", "DELETE"])
+def api_cluster_ha_rule(rule):
+    """Edit, enable, disable or delete an HA placement rule."""
+    proxmox = _any_live_connection()
+    if not proxmox:
+        return jsonify({"error": "No live connection"}), 503
+    if not HA_RULE_ID.fullmatch(rule):
+        return jsonify({"error": "Invalid rule name"}), 400
+
+    endpoint = proxmox.cluster.ha.rules(rule)
+    if request.method == "DELETE":
+        try:
+            endpoint.delete()
+        except Exception as e:
+            return _proxmox_error_response(e)
+        return jsonify({"success": True, "message": f"HA rule {rule} deleted."})
+
+    data = request.get_json(silent=True) or {}
+    if "disable" in data:
+        if data.get("type") not in HA_RULE_TYPES:
+            return jsonify({"error": "Invalid rule type"}), 400
+        params = {"type": data["type"], "disable": int(bool(data["disable"]))}
+    else:
+        params, error = _ha_rule_params(data)
+        if error:
+            return jsonify({"error": error}), 400
+    try:
+        if "disable" not in params:
+            current = endpoint.get()
+            if (
+                params["type"] == "node-affinity"
+                and params["affinity"] == "positive"
+                and "affinity" not in current
+            ):
+                del params["affinity"]
+            if data.get("comment"):
+                params["comment"] = str(data["comment"])
+            elif current.get("comment"):
+                params["delete"] = "comment"
+        if data.get("digest"):
+            params["digest"] = str(data["digest"])
+        endpoint.put(**params)
+    except Exception as e:
+        return _proxmox_error_response(e)
+    return jsonify({"success": True, "message": f"HA rule {rule} updated."})
+
+
 def _dedupe_apt_updates(raw):
     """Collapse Proxmox's apt/update entries to one per package name.
 
