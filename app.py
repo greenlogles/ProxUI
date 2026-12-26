@@ -8635,6 +8635,23 @@ def api_activity_item(item_id):
     return jsonify(item)
 
 
+@app.route("/api/activity/<path:item_id>", methods=["DELETE"])
+def api_stop_task(item_id):
+    """Ask Proxmox to stop a running task. ProxUI jobs can't be stopped."""
+    parsed = _parse_upid(item_id)
+    if not parsed:
+        return jsonify({"error": "Only Proxmox tasks can be stopped"}), 400
+    node = parsed["node"]
+    proxmox = get_proxmox_connection(node, auto_renew=True)
+    if not proxmox:
+        return jsonify({"error": "No Proxmox connection available"}), 404
+    try:
+        proxmox.nodes(node).tasks(item_id).delete()
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+    return jsonify({"success": True, "message": "Stop requested"})
+
+
 @app.route("/tasks/<path:item_id>")
 def task_detail(item_id):
     """Detail page for a Proxmox task (UPID) or a ProxUI job (job ID)."""
