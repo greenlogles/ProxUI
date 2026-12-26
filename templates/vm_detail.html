@@ -64,11 +64,13 @@
                 <i class="bi bi-stop-fill"></i> Stop
             </button>
         </form>
-        <form method="POST" action="{{ url_for('vm_action', node=node, vmid=vmid, action='reset') }}"
+        {# Containers have no hard reset in the PVE API, only reboot. #}
+        {% set restart_action = 'reboot' if vm_type == 'lxc' else 'reset' %}
+        <form method="POST" action="{{ url_for('vm_action', node=node, vmid=vmid, action=restart_action) }}"
               class="d-inline {{ 'd-none' if (status.status == 'stopped' or status.lock) else '' }}"
               :class="{ 'd-none': isStopped || busy }">
-            <button type="submit" class="btn-x" onclick="return confirm('Reset {{ 'container' if vm_type == 'lxc' else 'VM' }}?')">
-                <i class="bi bi-arrow-clockwise"></i> Reset
+            <button type="submit" class="btn-x" onclick="return confirm('{{ 'Reboot container' if vm_type == 'lxc' else 'Reset VM' }}?')">
+                <i class="bi bi-arrow-clockwise"></i> {{ restart_action|title }}
             </button>
         </form>
 
