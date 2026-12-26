@@ -117,6 +117,30 @@ class TestCreateForm(unittest.TestCase):
         self.assertEqual((params["unprivileged"], params["start"]), (0, 0))
         self.assertNotIn("password", params)
 
+    def test_new_vm_gets_vlan_cpu_and_start(self):
+        self.submit(type="qemu", vlan="30", cpu_type="x86-64-v3", start="1")
+        params = self.proxmox.nodes.return_value.qemu.create.call_args.kwargs
+        self.assertEqual(params["net0"], "virtio,bridge=vmbr0,tag=30")
+        self.assertEqual((params["cpu"], params["start"]), ("x86-64-v3", 1))
+
+    def test_container_vlan(self):
+        self.submit(type="lxc", ostemplate="local:vztmpl/d.tar.zst", vlan="5")
+        params = self.proxmox.nodes.return_value.lxc.create.call_args.kwargs
+        self.assertTrue(params["net0"].endswith(",tag=5"))
+
+    def test_bad_vlan_creates_nothing(self):
+        self.submit(type="qemu", vlan="5000")
+        self.proxmox.nodes.return_value.qemu.create.assert_not_called()
+
+    def test_clone_replaces_vlan_and_starts(self):
+        config = {"net0": "virtio=AA,bridge=vmbr0,tag=5,firewall=1"}
+        guest = self.run_job(config, {"vlan": 9, "start": True})
+        self.assertEqual(
+            guest.config.put.call_args.kwargs["net0"],
+            "virtio=AA,bridge=vmbr0,firewall=1,tag=9",
+        )
+        guest.status.start.post.assert_called_once_with()
+
 
 if __name__ == "__main__":
     unittest.main()

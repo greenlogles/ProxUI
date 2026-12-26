@@ -3095,6 +3095,28 @@ def tasks():
     return render_template("tasks.html")
 
 
+# CPU models offered on the Create page; "host" stays the default.
+VM_CPU_TYPES = (
+    "host",
+    "x86-64-v2-AES",
+    "x86-64-v3",
+    "x86-64-v4",
+    "x86-64-v2",
+    "kvm64",
+    "qemu64",
+)
+
+
+def _form_vlan(form):
+    """The VLAN tag from a form: None when blank, ValueError when invalid."""
+    value = (form.get("vlan") or "").strip()
+    if not value:
+        return None
+    if not value.isdigit() or not 1 <= int(value) <= 4094:
+        raise ValueError("VLAN tag must be between 1 and 4094")
+    return int(value)
+
+
 def build_lxc_params(data):
     """PVE container-create parameters, shared by the Create page and the API."""
     params = {
@@ -3139,6 +3161,14 @@ def create_vm():
                 flash("Invalid node selected", "error")
                 return redirect(url_for("create_vm"))
 
+            vlan = _form_vlan(request.form)
+            net_tag = f",tag={vlan}" if vlan else ""
+            cpu_type = request.form.get("cpu_type", "")
+            if cpu_type and cpu_type not in VM_CPU_TYPES:
+                flash(f"Invalid CPU type: {cpu_type}", "error")
+                return redirect(url_for("create_vm"))
+            start = bool(request.form.get("start"))
+
             if creation_method == "template" and vm_type == "qemu":
                 # Clone from VM template
                 template_vmid = request.form.get("template")
@@ -3154,6 +3184,12 @@ def create_vm():
                 }
                 if request.form.get("bridge"):
                     overrides["bridge"] = request.form["bridge"]
+                if vlan:
+                    overrides["vlan"] = vlan
+                if cpu_type:
+                    overrides["cpu"] = cpu_type
+                if start:
+                    overrides["start"] = True
 
                 # Clone the VM
                 clone_params = {"newid": vmid, "name": name, "full": 1}
@@ -3192,8 +3228,8 @@ def create_vm():
                     "memory": int(request.form.get("memory", 512)),
                     "cores": int(request.form.get("cores", 1)),
                     "sockets": int(request.form.get("sockets", 1)),
-                    "cpu": "host",
-                    "net0": f"virtio,bridge={bridge}",
+                    "cpu": cpu_type or "host",
+                    "net0": f"virtio,bridge={bridge}{net_tag}",
                     "boot": "c",
                     "scsihw": "virtio-scsi-pci",
                 }
@@ -3231,6 +3267,9 @@ def create_vm():
                         )
                         params["efidisk0"] = efidisk_spec(storage, secure_boot)
 
+                if start:
+                    params["start"] = 1
+
                 # Create the VM
                 proxmox.nodes(node).qemu.create(**params)
                 # Update next-id if incremental VMID is enabled
@@ -3258,7 +3297,7 @@ def create_vm():
                         "memory": request.form.get("memory", 512),
                         "unprivileged": bool(request.form.get("unprivileged")),
                         "start": bool(request.form.get("start")),
-                        "net0": f"name=eth0,bridge={bridge},ip=dhcp",
+                        "net0": f"name=eth0,bridge={bridge},ip=dhcp{net_tag}",
                         "password": request.form.get("password"),
                         "ssh_public_keys": request.form.get(
                             "ssh_public_keys", ""
@@ -3280,7 +3319,7 @@ def create_vm():
     # Get all online nodes for the form
     nodes = sorted([n["name"] for n in cluster_nodes if n.get("status") == "online"])
 
-    return render_template("create_vm.html", nodes=nodes)
+    return render_template("create_vm.html", nodes=nodes, cpu_types=VM_CPU_TYPES)
 
 
 @app.route("/storages")
@@ -8604,15 +8643,17 @@ def _disk_size_gb(value):
 
 def _clone_override_params(config, overrides):
     """Config changes that apply the Create form's overrides to a clone."""
-    params = {k: overrides[k] for k in ("cores", "sockets", "memory") if k in overrides}
-    bridge = overrides.get("bridge")
-    if bridge:
-        net0 = config.get("net0")
-        if net0:
-            # Keep the model, MAC and options; only move the NIC.
-            params["net0"] = re.sub(r"bridge=[^,]+", f"bridge={bridge}", net0)
-        else:
-            params["net0"] = f"virtio,bridge={bridge}"
+    keys = ("cores", "sockets", "memory", "cpu")
+    params = {k: overrides[k] for k in keys if k in overrides}
+    bridge, vlan = overrides.get("bridge"), overrides.get("vlan")
+    if bridge or vlan:
+        # Keep the model, MAC and options; only change what was asked for.
+        net0 = config.get("net0") or f"virtio,bridge={bridge or 'vmbr0'}"
+        if bridge:
+            net0 = re.sub(r"bridge=[^,]+", f"bridge={bridge}", net0)
+        if vlan:
+            net0 = re.sub(r",tag=\d+", "", net0) + f",tag={vlan}"
+        params["net0"] = net0
     return params
 
 
@@ -8685,7 +8726,14 @@ def run_clone_job(
                 )
             else:
                 job_queue.add_step(job_id, f"Resizing {disk} to {disk_size} GB…")
-                guest.resize.put(disk=disk, size=f"{disk_size}G")
+                task = guest.resize.put(disk=disk, size=f"{disk_size}G")
+                # Newer PVE runs the resize as a task; starting must wait for it.
+                if isinstance(task, str) and task.startswith("UPID:"):
+                    wait_for_task(conn, target_node, task, job_id)
+
+        if (overrides or {}).get("start"):
+            job_queue.add_step(job_id, "Starting VM…")
+            guest.status.start.post()
 
         job_queue.set_completed(
             job_id, result={"vmid": target_vmid, "node": target_node}
