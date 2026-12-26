@@ -40,7 +40,7 @@ class TestVmActions(unittest.TestCase):
         proxmox, guest = proxmox_with_guest("lxc")
         flashes = self.post(proxmox, "reboot")
         guest.status.reboot.post.assert_called_once_with()
-        self.assertEqual(flashes[0][0], "success")
+        self.assertEqual(flashes[0][0], "info")
 
     def test_reset_is_refused_for_container(self):
         proxmox, guest = proxmox_with_guest("lxc")
@@ -85,6 +85,28 @@ class TestVmActions(unittest.TestCase):
             proxmox, guest = proxmox_with_guest(vm_type)
             self.post(proxmox, "template")
             guest.template.post.assert_called_once_with()
+
+    def test_task_is_handed_to_the_browser(self):
+        proxmox, guest = proxmox_with_guest("qemu")
+        upid = "UPID:node1:0000AAAA:00BBBBBB:6700CCCC:qmstart:100:root@pam:"
+        guest.status.start.post.return_value = upid
+        flashes = self.post(proxmox, "start")
+        self.assertEqual(flashes[0], ("info", "VM 100: start requested"))
+        self.assertEqual(flashes[1][0], "watch")
+        self.assertIn(upid, flashes[1][1])
+
+    def test_task_status_reports_failure(self):
+        proxmox, _ = proxmox_with_guest("qemu")
+        proxmox.nodes.return_value.tasks.return_value.status.get.return_value = {
+            "status": "stopped",
+            "exitstatus": "start failed",
+        }
+        upid = "UPID:node1:0000AAAA:00BBBBBB:6700CCCC:qmstart:100:root@pam:"
+        with patch("app.get_proxmox_connection", return_value=proxmox):
+            response = self.client.get(f"/api/task-status/{upid}")
+        self.assertEqual(
+            response.get_json(), {"running": False, "exitstatus": "start failed"}
+        )
 
 
 if __name__ == "__main__":
