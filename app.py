@@ -391,11 +391,57 @@ def cleanup_expired_vnc_sessions():
 
 
 class JobQueue:
-    """Simple in-memory job queue for background tasks"""
+    """Queue of background jobs, kept in memory and mirrored to a file."""
+
+    MAX_SAVED = 200
 
     def __init__(self):
         self.jobs = {}  # job_id -> job_info
         self.lock = threading.Lock()
+        self.path = None  # nothing is written until load() sets it
+
+    def load(self, path):
+        """Restore the history saved at ``path`` and keep saving to it."""
+        with self.lock:
+            self.path = path
+            try:
+                with open(path) as f:
+                    saved = json.load(f)
+                for job in saved:
+                    job["params"] = {}
+                    if job["status"] in ("queued", "running"):
+                        # Its thread died with the old process.
+                        job.update(
+                            status="failed",
+                            error="Interrupted by a ProxUI restart. Proxmox tasks "
+                            "it had started may still be running.",
+                            current_step="Interrupted",
+                            completed_at=datetime.now().isoformat(),
+                        )
+                    self.jobs[job["id"]] = job
+            except FileNotFoundError:
+                pass
+            except (OSError, ValueError, KeyError, TypeError) as e:
+                print(f"Could not read job history {path}: {e}")
+
+    def _save(self):
+        """Write the history. Caller is responsible for holding ``self.lock``."""
+        if not self.path:
+            return
+        newest = sorted(self.jobs.values(), key=lambda j: j["created_at"])
+        # params can hold guest passwords and SSH keys, so they stay in memory.
+        records = [
+            {k: v for k, v in job.items() if k != "params"}
+            for job in newest[-self.MAX_SAVED :]
+        ]
+        temp = f"{self.path}.tmp"
+        try:
+            fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w") as f:
+                json.dump(records, f, default=str)
+            os.replace(temp, self.path)
+        except OSError as e:
+            print(f"Could not save job history: {e}")
 
     def _new_job(self, job_type, description, params):
         """Build a job record. Caller is responsible for holding ``self.lock``."""
@@ -423,6 +469,7 @@ class JobQueue:
         with self.lock:
             job_id, job = self._new_job(job_type, description, params)
             self.jobs[job_id] = job
+            self._save()
         return job_id
 
     def create_unique_job(self, job_type, description, params):
@@ -441,6 +488,7 @@ class JobQueue:
                     return job["id"], False
             job_id, job = self._new_job(job_type, description, params)
             self.jobs[job_id] = job
+            self._save()
             return job_id, True
 
     def get_job(self, job_id):
@@ -460,6 +508,7 @@ class JobQueue:
         with self.lock:
             if job_id in self.jobs:
                 self.jobs[job_id].update(kwargs)
+                self._save()
 
     def add_step(self, job_id, step_msg):
         """Add a step message to the job log"""
@@ -468,6 +517,7 @@ class JobQueue:
                 timestamp = datetime.now().strftime("%H:%M:%S")
                 self.jobs[job_id]["steps"].append(f"[{timestamp}] {step_msg}")
                 self.jobs[job_id]["current_step"] = step_msg
+                self._save()
 
     def add_upid(self, job_id, node, upid):
         """Link a native Proxmox task to the job so the activity feed nests it."""
@@ -475,6 +525,7 @@ class JobQueue:
             job = self.jobs.get(job_id)
             if job is not None and all(u["upid"] != upid for u in job["upids"]):
                 job["upids"].append({"node": node, "upid": upid})
+                self._save()
 
     def set_running(self, job_id):
         """Mark job as running"""
@@ -506,6 +557,7 @@ class JobQueue:
         with self.lock:
             if job_id in self.jobs:
                 del self.jobs[job_id]
+                self._save()
                 return True
         return False
 
@@ -520,6 +572,7 @@ class JobQueue:
                     to_delete.append(job_id)
             for job_id in to_delete:
                 del self.jobs[job_id]
+            self._save()
 
 
 # Global job queue instance
@@ -591,6 +644,8 @@ except PermissionError:
     # Fallback to local data directory for development
     CONFIG_FILE_PATH = "./data/config.toml"
     os.makedirs(os.path.dirname(CONFIG_FILE_PATH), exist_ok=True)
+
+job_queue.load(os.path.join(os.path.dirname(CONFIG_FILE_PATH), "jobs.json"))
 
 # Load configuration
 config_file_exists = True

@@ -16,6 +16,13 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import app
 
 
+@pytest.fixture(autouse=True)
+def isolated_job_history():
+    """Keep tests from writing jobs into the real data directory."""
+    with patch.object(app.job_queue, "path", None):
+        yield
+
+
 @pytest.fixture
 def flask_app():
     """Create a Flask test app"""
