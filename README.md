@@ -146,8 +146,8 @@ Configuration file can be managed manually or through the web UI (Cluster Manage
 | `CLOUD_IMAGES_PATH` | Path to custom cloud images JSON file | `./cloud_images.json` |
 | `CLOUD_IMAGE_CACHE` | How to handle existing cloud images: `REUSE` (skip download if exists) or `OVERWRITE` (delete and re-download) | `REUSE` |
 | `PROXUI_SECRET_KEY` | Secret key used to sign Flask sessions and CSRF tokens. Set this to a long random value for deployments. | Temporary random key per process |
-| `PROXUI_AUTH_USERNAME` | Optional HTTP Basic Auth username for protecting the whole UI. Requires `PROXUI_AUTH_PASSWORD`. | Disabled |
-| `PROXUI_AUTH_PASSWORD` | Optional HTTP Basic Auth password for protecting the whole UI. Requires `PROXUI_AUTH_USERNAME`. | Disabled |
+| `PROXUI_AUTH_USERNAME` | Optional username for protecting the whole UI: browsers get a login page, scripts can use HTTP Basic Auth. Requires `PROXUI_AUTH_PASSWORD`. | Disabled |
+| `PROXUI_AUTH_PASSWORD` | Password for the above. Set `PROXUI_SECRET_KEY` too, or logins end when ProxUI restarts. | Disabled |
 | `PROXUI_SESSION_COOKIE_SECURE` | Set to `true` when serving ProxUI over HTTPS so browsers only send session cookies over TLS. | `false` |
 | `PROXUI_DEBUG` | Enables Flask debug mode when set to `true`. Do not enable in production. | `false` |
 | `PROXUI_HOST` | Host interface for the built-in Flask server. | `0.0.0.0` |

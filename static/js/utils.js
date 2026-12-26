@@ -101,6 +101,9 @@ export async function apiFetch(url, options = {}) {
     try {
       const data = await response.clone().json();
       errorMessage = data.error || data.message || response.statusText;
+      if (response.status === 401 && data.error === 'Login required') {
+        window.location.href = '/login?next=' + encodeURIComponent(location.pathname + location.search);
+      }
     } catch {
       errorMessage = response.statusText;
     }

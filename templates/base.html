@@ -298,12 +298,31 @@
                             :aria-label="dark ? 'Switch to light mode' : 'Switch to dark mode'">
                         <i class="bi" :class="dark ? 'bi-sun' : 'bi-moon-stars'"></i>
                     </button>
+
+                    {% if logged_in %}
+                    <form method="POST" action="{{ url_for('logout') }}" class="d-inline">
+                        <button type="submit" class="icon-btn" title="Log out" aria-label="Log out">
+                            <i class="bi bi-box-arrow-right"></i>
+                        </button>
+                    </form>
+                    {% endif %}
                 </div>
             </header>
 
             <!-- ==================== MAIN ==================== -->
             <main class="app-main">
                 <div class="main-inner">
+                    {% if not auth_enabled and not demo_mode %}
+                    <!-- Dismissible for good: some run ProxUI behind their own auth. -->
+                    <div class="alert alert-warning alert-dismissible" role="alert"
+                         x-data="{ hidden: localStorage.getItem('proxui-noauth-dismissed') === '1' }" x-show="!hidden" x-cloak>
+                        <i class="bi bi-shield-exclamation"></i>
+                        ProxUI has no login: anyone who can reach this page controls your cluster.
+                        Set <code>PROXUI_AUTH_USERNAME</code> and <code>PROXUI_AUTH_PASSWORD</code>, or put it behind an authenticating proxy.
+                        <button type="button" class="btn-close" aria-label="Dismiss"
+                                @click="hidden = true; localStorage.setItem('proxui-noauth-dismissed', '1')"></button>
+                    </div>
+                    {% endif %}
                     {% if demo_mode %}
                     <div class="demo-banner alert alert-info alert-dismissible mb-3 py-2" role="alert"
                          x-data="{ dismissed: sessionStorage.getItem('demoBannerDismissed') === 'true' }"
