@@ -1,0 +1,64 @@
+<!-- PCI / USB resource mappings -->
+<div class="card-x mt-4" x-data="resourceMappings()" x-cloak>
+    <div class="cx-head d-flex justify-content-between align-items-center">
+        <span class="cx-title"><i class="bi bi-link-45deg" style="color:var(--accent)"></i> Resource Mappings</span>
+        <button type="button" class="icon-btn" style="width:32px;height:32px;font-size:15px" title="Refresh mappings" :disabled="loading" @click="load()">
+            <i class="bi bi-arrow-clockwise" :class="loading && 'spin'"></i>
+        </button>
+    </div>
+    <div class="cx-body">
+        <div class="text-muted-2 small mb-2">A mapping gives a host PCI or USB device a name that VMs can use on any node listed for it.</div>
+        <div class="callout danger py-2" x-show="error"><span x-text="error"></span></div>
+        <div class="text-faint small" x-show="loaded && !entries.length">No mappings.</div>
+        <div class="tbl-scroll" x-show="entries.length">
+            <table class="tbl">
+                <thead><tr><th>Mapping</th><th>Type</th><th>Node</th><th>Device</th><th></th></tr></thead>
+                <tbody>
+                    <template x-for="e in entries" :key="e.kind + e.mapping + e.raw">
+                        <tr>
+                            <td>
+                                <span class="nm mono" x-text="e.mapping"></span>
+                                <div class="text-faint small" x-text="e.description"></div>
+                            </td>
+                            <td><span class="type-chip" x-text="e.kind.toUpperCase()"></span></td>
+                            <td x-text="e.node"></td>
+                            <td class="mono" x-text="[e.path, e.id].filter(Boolean).join(' · ')"></td>
+                            <td class="num"><button type="button" class="act-btn" title="Remove from mapping" :disabled="busy" @click="remove(e)"><i class="bi bi-trash"></i></button></td>
+                        </tr>
+                    </template>
+                </tbody>
+            </table>
+        </div>
+
+        <form class="d-flex flex-wrap gap-2 align-items-end mt-3" x-show="loaded" @submit.prevent="add()">
+            <div>
+                <label class="small d-block" for="mapKind">Type</label>
+                <select class="inp" id="mapKind" style="width:auto" x-model="form.kind" @change="form.device = ''">
+                    <option value="pci">PCI</option>
+                    <option value="usb">USB</option>
+                </select>
+            </div>
+            <div>
+                <label class="small d-block" for="mapNode">Node</label>
+                <select class="inp" id="mapNode" style="width:auto" x-model="form.node" @change="loadDevices()">
+                    <option value="">Choose a node</option>
+                    <template x-for="n in nodes" :key="n"><option :value="n" x-text="n"></option></template>
+                </select>
+            </div>
+            <div style="flex:1;min-width:240px">
+                <label class="small d-block" for="mapDevice">Device</label>
+                <select class="inp" id="mapDevice" x-model="form.device" :disabled="!form.node || devicesLoading">
+                    <option value="" x-text="devicesLoading ? 'Loading…' : 'Choose a device'"></option>
+                    <template x-for="d in devices[form.kind]" :key="d.key"><option :value="d.key" x-text="d.label"></option></template>
+                </select>
+            </div>
+            <div>
+                <label class="small d-block" for="mapName">Mapping name</label>
+                <input class="inp" id="mapName" list="mapNames" x-model="form.mapping" required pattern="[A-Za-z][A-Za-z0-9_\-]+">
+                <datalist id="mapNames"><template x-for="n in names" :key="n"><option :value="n"></option></template></datalist>
+            </div>
+            <button type="submit" class="btn-x primary" :disabled="busy || !form.device">Add</button>
+        </form>
+        <div class="text-muted-2 small mt-1" x-show="loaded">Use an existing name to add another node's device to that mapping.</div>
+    </div>
+</div>
