@@ -133,7 +133,7 @@
     },
     "freebsd-15-ufs-proxui-mirror": {
         "name": "FreeBSD 15 UFS (proxui mirror)",
-        "url": "https://github.com/greenlogles/proxui-cloud-images/releases/latest/download/freebsd-15.0-ufs-amd64.qcow2",
+        "url": "https://github.com/greenlogles/proxui-cloud-images/releases/latest/download/freebsd-15.2-ufs-amd64.qcow2",
         "os_type": "other",
         "description": "FreeBSD 15 UFS proxui mirror"
     },
